@@ -1,11 +1,18 @@
 import enum
 import uuid
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import DateTime, Enum, String, func
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
+
+if TYPE_CHECKING:
+    from app.models.athlete_metric import AthleteMetric
+    from app.models.equipment import UserEquipment
+    from app.models.limitation import UserLimitation
+    from app.models.user_profile import UserProfile
 
 
 class UserRole(str, enum.Enum):
@@ -37,4 +44,22 @@ class User(Base):
         DateTime(timezone=True),
         server_default=func.now(),
         onupdate=func.now(),
+    )
+
+    profile: Mapped["UserProfile | None"] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        uselist=False,
+    )
+    metrics: Mapped[list["AthleteMetric"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    equipment_links: Mapped[list["UserEquipment"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    limitations: Mapped[list["UserLimitation"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
     )
