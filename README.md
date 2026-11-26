@@ -7,11 +7,16 @@ API REST de **kallpaTrain** construida con **FastAPI**, **SQLAlchemy 2** y **Pos
 ```text
 backend/
 ├── app/
-│   ├── core/
-│   │   └── config.py      # Variables de entorno (pydantic-settings)
+│   ├── core/              # Configuración (config.py) y utilidades de seguridad
 │   ├── db/
-│   │   └── session.py     # Engine, SessionLocal, Base y healthcheck
-│   └── main.py            # Instancia FastAPI y rutas base (/ y /health)
+│   │   ├── session.py     # Engine, SessionLocal, Base, get_db y healthcheck
+│   │   └── base.py        # Registro central de modelos ORM para Alembic
+│   ├── models/            # Modelos SQLAlchemy 2.0 (tablas de base de datos)
+│   ├── schemas/           # Esquemas Pydantic (Create, Update, Public/Read)
+│   ├── services/          # Lógica de negocio y consultas reutilizables
+│   ├── routers/           # Endpoints HTTP organizados con APIRouter
+│   ├── dependencies.py    # Dependencias compartidas (ej. SessionDep, auth)
+│   └── main.py            # Instancia FastAPI, middlewares e inclusión de routers
 ├── tests/
 │   └── test_health.py
 ├── Dockerfile
@@ -19,6 +24,14 @@ backend/
 ├── requirements.txt
 └── .env.example
 ```
+
+### Convención de capas (Code First)
+
+- **`models/`**: definen las tablas con SQLAlchemy 2 (`DeclarativeBase`, `Mapped`, `mapped_column`) y se importan en `app/db/base.py` para que Alembic detecte migraciones con `--autogenerate`.
+- **`schemas/`**: definen contratos de entrada y salida en Pydantic v2, separados de los modelos de base de datos.
+- **`services/`**: encapsulan reglas de negocio, validaciones de dominio y operaciones sobre `Session`.
+- **`routers/`**: definen rutas delgadas con `APIRouter`, validan parámetros y delegan el trabajo a `services/`.
+- **Identificadores (`id`)**: usar `UUID` (`uuid.UUID` / PostgreSQL `UUID`) como clave primaria en tablas principales o con datos sensibles (ej. `users`, perfiles, sesiones), reservando `int` autoincremental solo para catálogos internos si aplica.
 
 ## Desarrollo Local
 
