@@ -20,6 +20,7 @@ class UserLimitationCreate(BaseModel):
     severity: LimitationSeverity
     current_pain_level: int = Field(default=0, ge=0, le=10)
     triggers_notes: str | None = Field(default=None, max_length=1000)
+    is_active: bool = True
 
 
 class UserLimitationUpdate(BaseModel):

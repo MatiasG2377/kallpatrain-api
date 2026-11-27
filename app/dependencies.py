@@ -22,7 +22,7 @@ def get_current_user(
 ) -> User:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate credentials",
+        detail="Tu sesión ha expirado o no es válida. Inicia sesión nuevamente.",
         headers={"WWW-Authenticate": "Bearer"},
     )
     if credentials is None:
@@ -45,7 +45,7 @@ def get_current_user(
     if not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Inactive user",
+            detail="Tu cuenta está inactiva. Contacta con soporte si necesitas reactivarla.",
         )
     return user
 
@@ -57,7 +57,7 @@ def get_current_admin(current_user: CurrentUser) -> User:
     if current_user.role != UserRole.ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Insufficient permissions",
+            detail="No tienes permisos para acceder a esta sección.",
         )
     return current_user
 

@@ -15,10 +15,13 @@ if TYPE_CHECKING:
 
 
 class MetricType(str, enum.Enum):
+    WEIGHT_KG = "weight_kg"
+    BODY_FAT_PCT = "body_fat_pct"
     RESTING_HR = "resting_hr"
     MAX_HR = "max_hr"
     BEST_5K_SECONDS = "best_5k_seconds"
     BEST_10K_SECONDS = "best_10k_seconds"
+    EASY_PACE_SEC_KM = "easy_pace_sec_km"
     WEEKLY_RUN_KM = "weekly_run_km"
     SQUAT_1RM_KG = "squat_1rm_kg"
     DEADLIFT_1RM_KG = "deadlift_1rm_kg"

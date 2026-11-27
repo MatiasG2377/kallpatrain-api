@@ -50,7 +50,7 @@ def replace_user_equipment(
             ).all()
         )
         if len(found) != len(unique_ids):
-            raise InvalidEquipmentSelectionError("One or more equipment IDs are invalid or inactive")
+            raise InvalidEquipmentSelectionError("Uno o más equipos seleccionados ya no están disponibles.")
 
     db.execute(delete(UserEquipment).where(UserEquipment.user_id == user.id))
     for eq_id in unique_ids:
@@ -90,15 +90,18 @@ def create_user_limitation(
         )
     )
     if tag is None:
-        raise InjuryTagNotFoundError("Injury tag not found")
+        raise InjuryTagNotFoundError("La molestia seleccionada no está disponible.")
 
     notes = data.triggers_notes.strip() if data.triggers_notes else None
+    now = datetime.now(UTC)
     limitation = UserLimitation(
         user_id=user.id,
         injury_tag_id=tag.id,
         severity=data.severity,
-        current_pain_level=data.current_pain_level,
+        current_pain_level=data.current_pain_level if data.is_active else 0,
         triggers_notes=notes or None,
+        is_active=data.is_active,
+        resolved_at=None if data.is_active else now,
     )
     db.add(limitation)
     db.commit()
@@ -125,7 +128,7 @@ def update_user_limitation(
         )
     )
     if limitation is None:
-        raise LimitationNotFoundError("Limitation not found")
+        raise LimitationNotFoundError("No encontramos esa molestia registrada.")
 
     updates = data.model_dump(exclude_unset=True)
     if "triggers_notes" in updates and updates["triggers_notes"] is not None:
@@ -160,7 +163,7 @@ def delete_user_limitation(
         )
     )
     if limitation is None:
-        raise LimitationNotFoundError("Limitation not found")
+        raise LimitationNotFoundError("No encontramos esa molestia registrada.")
 
     db.delete(limitation)
     db.commit()

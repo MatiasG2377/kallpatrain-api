@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from app.models.athlete_metric import AthleteMetric
     from app.models.equipment import UserEquipment
     from app.models.limitation import UserLimitation
+    from app.models.race_event import UserRaceEvent
     from app.models.user_profile import UserProfile
 
 
@@ -60,6 +61,10 @@ class User(Base):
         cascade="all, delete-orphan",
     )
     limitations: Mapped[list["UserLimitation"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    race_events: Mapped[list["UserRaceEvent"]] = relationship(
         back_populates="user",
         cascade="all, delete-orphan",
     )

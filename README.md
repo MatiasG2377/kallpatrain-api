@@ -80,6 +80,19 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 pytest
 ```
 
+### 5. Seeder de desarrollo
+
+Al iniciar en `ENVIRONMENT=development` o ejecutando manualmente:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.db.seed
+```
+
+Se cargan de forma idempotente los catálogos (`equipment`, `injury_tags`) y 3 cuentas listas para probar en Swagger y Flutter (clave: `Password123!`):
+- `admin@kallpatrain.com` (rol `admin`)
+- `atleta@kallpatrain.com` (perfil completo + molestias + 6 semanas de evolución)
+- `nuevo@kallpatrain.com` (onboarding en paso 1)
+
 ## Migraciones con Alembic (cuando agregues modelos)
 
 ```bash

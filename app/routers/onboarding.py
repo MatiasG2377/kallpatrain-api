@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Query, Response, status
 
 from app.dependencies import CurrentUser, SessionDep
 from app.schemas.catalog import EquipmentPublic
+from app.schemas.evolution import AthleteEvolutionSummary
 from app.schemas.limitation import (
     EquipmentSelectionUpdate,
     UserLimitationCreate,
@@ -13,13 +14,22 @@ from app.schemas.limitation import (
 )
 from app.schemas.metric import AthleteMetricCreate, AthleteMetricPublic
 from app.schemas.profile import OnboardingSummary, UserProfilePublic, UserProfileUpdate
-from app.services import limitation_service, metric_service, profile_service
+from app.schemas.race_event import RaceEventCreate, RaceEventPublic, RaceEventUpdate
+from app.services import (
+    evolution_service,
+    limitation_service,
+    metric_service,
+    profile_service,
+    race_event_service,
+)
 from app.services.limitation_service import (
     InjuryTagNotFoundError,
     InvalidEquipmentSelectionError,
     LimitationNotFoundError,
 )
 from app.services.metric_service import MetricNotFoundError
+from app.services.profile_service import ConsentRequiredError
+from app.services.race_event_service import RaceEventNotFoundError
 
 router = APIRouter(prefix="/users/me", tags=["onboarding & profile"])
 
@@ -36,8 +46,14 @@ def update_own_profile(
     db: SessionDep,
     current_user: CurrentUser,
 ) -> UserProfilePublic:
-    """Actualiza parcialmente los datos de perfil y paso de onboarding."""
-    return profile_service.update_profile(db, current_user, payload)
+    """Actualiza parcialmente los datos de perfil, seguridad y paso de onboarding."""
+    try:
+        return profile_service.update_profile(db, current_user, payload)
+    except ConsentRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
 
 
 @router.get("/onboarding", response_model=OnboardingSummary)
@@ -47,6 +63,15 @@ def read_onboarding_summary(
 ) -> OnboardingSummary:
     """Devuelve el estado consolidado del onboarding (perfil, equipo, lesiones y métricas)."""
     return profile_service.get_onboarding_summary(db, current_user)
+
+
+@router.get("/evolution", response_model=AthleteEvolutionSummary)
+def read_athlete_evolution(
+    db: SessionDep,
+    current_user: CurrentUser,
+) -> AthleteEvolutionSummary:
+    """Devuelve el historial evolutivo del atleta para seguimiento y futuro análisis de rutinas."""
+    return evolution_service.get_athlete_evolution(db, current_user)
 
 
 @router.get("/equipment", response_model=list[EquipmentPublic])
@@ -159,5 +184,56 @@ def delete_own_metric(
     try:
         metric_service.delete_user_metric(db, current_user, metric_id)
     except MetricNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/races", response_model=list[RaceEventPublic])
+def read_own_races(
+    db: SessionDep,
+    current_user: CurrentUser,
+) -> list[RaceEventPublic]:
+    """Lista las carreras o eventos de temporada del usuario."""
+    return race_event_service.list_user_race_events(db, current_user)
+
+
+@router.post(
+    "/races",
+    response_model=RaceEventPublic,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_own_race(
+    payload: RaceEventCreate,
+    db: SessionDep,
+    current_user: CurrentUser,
+) -> RaceEventPublic:
+    """Registra una carrera de temporada (prioridad A/B/C)."""
+    return race_event_service.create_user_race_event(db, current_user, payload)
+
+
+@router.patch("/races/{race_id}", response_model=RaceEventPublic)
+def update_own_race(
+    race_id: uuid.UUID,
+    payload: RaceEventUpdate,
+    db: SessionDep,
+    current_user: CurrentUser,
+) -> RaceEventPublic:
+    """Actualiza una carrera propia de temporada."""
+    try:
+        return race_event_service.update_user_race_event(db, current_user, race_id, payload)
+    except RaceEventNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.delete("/races/{race_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_own_race(
+    race_id: uuid.UUID,
+    db: SessionDep,
+    current_user: CurrentUser,
+) -> Response:
+    """Elimina una carrera de temporada perteneciente al usuario."""
+    try:
+        race_event_service.delete_user_race_event(db, current_user, race_id)
+    except RaceEventNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)

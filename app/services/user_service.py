@@ -40,11 +40,11 @@ def update_user_status(
     actor: User,
 ) -> User:
     if target_user_id == actor.id and not is_active:
-        raise SelfDeactivationError("Administrators cannot deactivate themselves")
+        raise SelfDeactivationError("No puedes desactivar tu propia cuenta.")
 
     user = db.get(User, target_user_id)
     if user is None:
-        raise UserNotFoundError("User not found")
+        raise UserNotFoundError("No encontramos el usuario solicitado.")
 
     user.is_active = is_active
     db.add(user)

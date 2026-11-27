@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 import uuid
 
 from sqlalchemy import select
@@ -17,7 +18,7 @@ def list_user_metrics(db: Session, user: User) -> list[AthleteMetric]:
     stmt = (
         select(AthleteMetric)
         .where(AthleteMetric.user_id == user.id)
-        .order_by(AthleteMetric.recorded_at.desc())
+        .order_by(AthleteMetric.recorded_at.desc(), AthleteMetric.id.desc())
     )
     return list(db.scalars(stmt).all())
 
@@ -31,9 +32,8 @@ def create_user_metric(db: Session, user: User, data: AthleteMetricCreate) -> At
         unit=data.unit.strip(),
         source=data.source,
         notes=data.notes.strip() if data.notes else None,
+        recorded_at=data.recorded_at or datetime.now(UTC),
     )
-    if data.recorded_at is not None:
-        metric.recorded_at = data.recorded_at
 
     db.add(metric)
     db.commit()
@@ -50,7 +50,7 @@ def delete_user_metric(db: Session, user: User, metric_id: uuid.UUID) -> None:
         )
     )
     if metric is None:
-        raise MetricNotFoundError("Metric not found")
+        raise MetricNotFoundError("No encontramos esa métrica registrada.")
 
     db.delete(metric)
     db.commit()

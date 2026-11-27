@@ -31,7 +31,7 @@ def register_user(db: Session, user_in: UserCreate) -> User:
     email = normalize_email(user_in.email)
     existing = db.scalar(select(User).where(User.email == email))
     if existing is not None:
-        raise EmailAlreadyRegisteredError("Email already registered")
+        raise EmailAlreadyRegisteredError("Ya existe una cuenta registrada con este correo.")
 
     full_name = user_in.full_name.strip() if user_in.full_name else None
     user = User(
@@ -51,13 +51,13 @@ def authenticate_user(db: Session, email: str, password: str) -> tuple[User, str
 
     if user is None or user.hashed_password is None:
         verify_password(password, DUMMY_HASH)
-        raise InvalidCredentialsError("Invalid email or password")
+        raise InvalidCredentialsError("Correo o contraseña incorrectos.")
 
     if not verify_password(password, user.hashed_password):
-        raise InvalidCredentialsError("Invalid email or password")
+        raise InvalidCredentialsError("Correo o contraseña incorrectos.")
 
     if not user.is_active:
-        raise InactiveAccountError("Account is inactive")
+        raise InactiveAccountError("Tu cuenta está desactivada. Contacta con el administrador.")
 
     token = create_access_token(subject=str(user.id))
     return user, token
