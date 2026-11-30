@@ -1,17 +1,36 @@
 """Modelos ORM de SQLAlchemy."""
 
 from app.models.ai_agent import AgentTriggerAction, AiAgent
+from app.models.ai_execution_log import AiExecutionLog
 from app.models.athlete_metric import AthleteMetric, MetricSource, MetricType
 from app.models.equipment import Equipment, EquipmentCategory, UserEquipment
-from app.models.exercise import Exercise, ExerciseCategory, MovementPattern
+from app.models.exercise import (
+    Exercise,
+    ExerciseCategory,
+    ExerciseTrackingType,
+    MovementPattern,
+    WarmupTemplate,
+)
 from app.models.limitation import InjuryTag, LimitationSeverity, UserLimitation
+from app.models.muscle_progress import MuscleProgress
 from app.models.race_event import RacePriority, UserRaceEvent
+from app.models.training_plan import (
+    NextIntensityPreference,
+    PlanStatus,
+    SessionBlockType,
+    SessionStatus,
+    SessionType,
+    TrainingPlan,
+    TrainingSession,
+    TrainingSessionItem,
+)
 from app.models.upcoming_race import UpcomingRace
 from app.models.user import User, UserRole
 from app.models.user_profile import (
     BiologicalSex,
     CoachingTone,
     ExperienceLevel,
+    IntensityPreference,
     NutritionFocus,
     OccupationActivityLevel,
     PreferredTrainingWindow,
@@ -25,6 +44,7 @@ from app.models.user_profile import (
 __all__ = [
     "AgentTriggerAction",
     "AiAgent",
+    "AiExecutionLog",
     "AthleteMetric",
     "BiologicalSex",
     "CoachingTone",
@@ -32,19 +52,30 @@ __all__ = [
     "EquipmentCategory",
     "Exercise",
     "ExerciseCategory",
+    "ExerciseTrackingType",
     "ExperienceLevel",
     "InjuryTag",
+    "IntensityPreference",
     "LimitationSeverity",
     "MetricSource",
     "MetricType",
     "MovementPattern",
+    "MuscleProgress",
+    "NextIntensityPreference",
     "NutritionFocus",
     "OccupationActivityLevel",
+    "PlanStatus",
     "PreferredTrainingWindow",
     "RaceDistance",
     "RacePriority",
+    "SessionBlockType",
+    "SessionStatus",
+    "SessionType",
     "TrainingGoal",
     "TrainingLocation",
+    "TrainingPlan",
+    "TrainingSession",
+    "TrainingSessionItem",
     "UnitSystem",
     "UpcomingRace",
     "User",
@@ -53,4 +84,5 @@ __all__ = [
     "UserProfile",
     "UserRaceEvent",
     "UserRole",
+    "WarmupTemplate",
 ]

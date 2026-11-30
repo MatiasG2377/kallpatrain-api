@@ -28,11 +28,36 @@ def test_admin_exercises_races_and_ai_agents_crud(
     assert overview.status_code == 200
     assert overview.json()["active_exercises"] >= 12
     assert overview.json()["upcoming_races_count"] >= 4
-    assert overview.json()["active_ai_agents_count"] >= 4
+    assert overview.json()["active_ai_agents_count"] >= 1
 
     # Create + update + delete Exercise with catalog references
     eq = client.get("/admin/catalogs/equipment", headers=admin_headers).json()
     inj = client.get("/admin/catalogs/injuries", headers=admin_headers).json()
+
+    # Upload animated WebP clip + create Exercise with family, variants and validation rules
+    minimal_webp = b"RIFF\x1a\x00\x00\x00WEBPVP8 \x0e\x00\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    upload_res = client.post(
+        "/admin/exercises/media",
+        headers=admin_headers,
+        files={"file": ("clamshell-test.webp", minimal_webp, "image/webp")},
+        data={"slug_hint": "step-up-lateral"},
+    )
+    assert upload_res.status_code == 200
+    media_path = upload_res.json()["media_path"]
+    assert media_path.startswith("/media/exercises/")
+
+    # Reject non-webp spoofed file
+    bad_upload = client.post(
+        "/admin/exercises/media",
+        headers=admin_headers,
+        files={"file": ("fake.webp", b"not-a-webp", "image/webp")},
+    )
+    assert bad_upload.status_code == 400
+
+    clamshell_list = client.get(
+        "/admin/exercises?family_slug=clamshell", headers=admin_headers
+    ).json()
+    assert len(clamshell_list) >= 3
 
     created_ex = client.post(
         "/admin/exercises",
@@ -43,14 +68,33 @@ def test_admin_exercises_races_and_ai_agents_crud(
             "category": "rehab",
             "movement_pattern": "unilateral",
             "difficulty": "beginner",
+            "family_slug": "step-up",
+            "variant_label": "Lateral en cajón",
+            "progression_level": 2,
+            "regression_exercise_id": clamshell_list[0]["id"],
+            "tracking_type": "reps",
+            "is_unilateral": True,
+            "pain_threshold_max": 3,
             "primary_muscles": ["glúteo medio", "cuádriceps"],
             "equipment_ids": [eq[0]["id"]],
             "contraindicated_injury_ids": [inj[0]["id"]],
             "cues": "Alineación estable de rodilla sobre segundo dedo.",
+            "safety_notes": "Bajar altura del cajón si dolor anterior de rodilla > 3/10.",
+            "media_path": media_path,
         },
     )
     assert created_ex.status_code == 201
+    assert created_ex.json()["media_path"] == media_path
+    assert created_ex.json()["is_unilateral"] is True
     ex_id = created_ex.json()["id"]
+
+    # Self-referencing progression rejected cleanly
+    self_ref = client.patch(
+        f"/admin/exercises/{ex_id}",
+        headers=admin_headers,
+        json={"progression_exercise_id": ex_id},
+    )
+    assert self_ref.status_code == 400
 
     # Invalid equipment ID rejected cleanly
     bad_ex = client.post(

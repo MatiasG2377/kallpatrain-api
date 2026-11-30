@@ -94,7 +94,10 @@ def update_profile(db: Session, user: User, data: UserProfileUpdate) -> UserProf
         )
 
     for field, value in updates.items():
-        setattr(profile, field, value)
+        if field == "weekly_custom_config" and hasattr(value, "model_dump"):
+            setattr(profile, field, value.model_dump(mode="json"))
+        else:
+            setattr(profile, field, value)
 
     # Deriva bandera médica de seguridad y sello de PAR-Q completo.
     parq_values = [getattr(profile, field) for field in PARQ_FIELDS]

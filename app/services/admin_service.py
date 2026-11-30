@@ -1,13 +1,17 @@
+import re
 import uuid
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models.ai_agent import AiAgent
+from app.models.ai_execution_log import AiExecutionLog
 from app.models.athlete_metric import AthleteMetric
 from app.models.equipment import Equipment
-from app.models.exercise import Exercise, ExerciseCategory
+from app.models.exercise import Exercise, ExerciseCategory, WarmupTemplate
 from app.models.limitation import InjuryTag, UserLimitation
+from app.models.training_plan import TrainingPlan
 from app.models.upcoming_race import UpcomingRace
 from app.models.user import User, UserRole
 from app.models.user_profile import ExperienceLevel, UserProfile
@@ -18,6 +22,7 @@ from app.schemas.admin import (
     AiAgentCreate,
     AiAgentPreviewResponse,
     AiAgentUpdate,
+    AiExecutionLogPublic,
     EquipmentCreate,
     EquipmentUpdate,
     ExerciseCreate,
@@ -27,7 +32,7 @@ from app.schemas.admin import (
     UpcomingRaceCreate,
     UpcomingRaceUpdate,
 )
-from app.services import limitation_service, profile_service
+from app.services import limitation_service, profile_service, training_plan_service
 
 
 class ResourceConflictError(Exception):
@@ -269,24 +274,113 @@ def _validate_exercise_refs(
     return eq_unique, inj_unique
 
 
+def _validate_exercise_links(
+    db: Session,
+    *,
+    current_id: uuid.UUID | None,
+    regression_id: uuid.UUID | None,
+    progression_id: uuid.UUID | None,
+) -> None:
+    if current_id is not None and (regression_id == current_id or progression_id == current_id):
+        raise InvalidReferenceError("Un ejercicio no puede ser regresión o progresión de sí mismo.")
+    if regression_id is not None and progression_id is not None and regression_id == progression_id:
+        raise InvalidReferenceError(
+            "La variante de regresión y la de progresión no pueden ser el mismo ejercicio."
+        )
+    for target_id in (regression_id, progression_id):
+        if target_id is not None and db.get(Exercise, target_id) is None:
+            raise InvalidReferenceError(
+                "La variante de regresión o progresión seleccionada no existe."
+            )
+
+
+def _normalize_family_slug(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    cleaned = re.sub(r"[^a-z0-9-]+", "-", raw.strip().lower()).strip("-")
+    return cleaned or None
+
+
+def save_exercise_webp_media(
+    *,
+    content: bytes,
+    filename: str | None,
+    slug_hint: str | None = None,
+) -> str:
+    """Valida que el archivo sea WebP válido y lo almacena en backend/media/exercises."""
+    max_bytes = 10 * 1024 * 1024
+    if not content:
+        raise InvalidReferenceError("El archivo de clip está vacío.")
+    if len(content) > max_bytes:
+        raise InvalidReferenceError("El clip WebP no puede superar los 10 MB.")
+    ext = (filename or "").lower().rsplit(".", 1)[-1] if filename and "." in filename else ""
+    is_webp_magic = len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP"
+    if ext != "webp" or not is_webp_magic:
+        raise InvalidReferenceError(
+            "Sube un clip animado válido en formato WebP (.webp)."
+        )
+
+    safe_prefix = _normalize_family_slug(slug_hint) or "exercise-clip"
+    stored_filename = f"{safe_prefix[:48]}-{uuid.uuid4().hex[:8]}.webp"
+    target_dir = get_settings().media_root_path / "exercises"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    (target_dir / stored_filename).write_bytes(content)
+    return f"/media/exercises/{stored_filename}"
+
+
 def list_exercises(
     db: Session,
     *,
     category: ExerciseCategory | None = None,
     difficulty: ExperienceLevel | None = None,
+    family_slug: str | None = None,
+    library_category: str | None = None,
+    muscle_group: str | None = None,
     search: str | None = None,
     active_only: bool = True,
 ) -> list[Exercise]:
-    stmt = select(Exercise).order_by(Exercise.category, Exercise.name)
+    stmt = select(Exercise).order_by(
+        Exercise.category,
+        Exercise.family_slug.nulls_last(),
+        Exercise.progression_level,
+        Exercise.name,
+    )
     if active_only:
         stmt = stmt.where(Exercise.is_active.is_(True))
     if category is not None:
         stmt = stmt.where(Exercise.category == category)
     if difficulty is not None:
         stmt = stmt.where(Exercise.difficulty == difficulty)
+    if family_slug and family_slug.strip():
+        stmt = stmt.where(Exercise.family_slug == family_slug.strip().lower())
+    if muscle_group and muscle_group.strip():
+        stmt = stmt.where(Exercise.muscle_group == muscle_group.strip().lower())
     if search and search.strip():
         pattern = f"%{search.strip()}%"
-        stmt = stmt.where((Exercise.name.ilike(pattern)) | (Exercise.slug.ilike(pattern)))
+        stmt = stmt.where(
+            (Exercise.name.ilike(pattern))
+            | (Exercise.slug.ilike(pattern))
+            | (Exercise.family_slug.ilike(pattern))
+            | (Exercise.variant_label.ilike(pattern))
+        )
+    items = list(db.scalars(stmt).all())
+    if library_category and library_category.strip():
+        needle = library_category.strip().lower()
+        items = [ex for ex in items if needle in [c.lower() for c in (ex.library_categories or [])]]
+    return items
+
+
+def list_warmup_templates(
+    db: Session,
+    *,
+    target_activity: str | None = None,
+    active_only: bool = True,
+) -> list[WarmupTemplate]:
+    stmt = select(WarmupTemplate).order_by(WarmupTemplate.name)
+    if active_only:
+        stmt = stmt.where(WarmupTemplate.is_active.is_(True))
+    if target_activity and target_activity.strip():
+        stmt = stmt.where(WarmupTemplate.target_activity == target_activity.strip().lower())
     return list(db.scalars(stmt).all())
 
 
@@ -299,6 +393,12 @@ def create_exercise(db: Session, data: ExerciseCreate) -> Exercise:
         equipment_ids=data.equipment_ids,
         injury_ids=data.contraindicated_injury_ids,
     )
+    _validate_exercise_links(
+        db,
+        current_id=None,
+        regression_id=data.regression_exercise_id,
+        progression_id=data.progression_exercise_id,
+    )
     exercise = Exercise(
         slug=slug,
         name=data.name.strip(),
@@ -306,10 +406,42 @@ def create_exercise(db: Session, data: ExerciseCreate) -> Exercise:
         category=data.category,
         movement_pattern=data.movement_pattern,
         difficulty=data.difficulty,
+        family_slug=_normalize_family_slug(data.family_slug),
+        variant_label=data.variant_label.strip() if data.variant_label and data.variant_label.strip() else None,
+        progression_level=data.progression_level,
+        regression_exercise_id=data.regression_exercise_id,
+        progression_exercise_id=data.progression_exercise_id,
+        tracking_type=data.tracking_type,
+        is_unilateral=data.is_unilateral,
+        pain_threshold_max=data.pain_threshold_max,
+        muscle_group=data.muscle_group.strip().lower() if data.muscle_group else None,
+        body_region=data.body_region.strip().lower() if data.body_region else None,
         primary_muscles=[m.strip() for m in data.primary_muscles if m.strip()],
+        secondary_muscles=[m.strip() for m in data.secondary_muscles if m.strip()],
+        subgroups=[s.strip() for s in data.subgroups if s.strip()],
+        emphasis_region=data.emphasis_region.strip() if data.emphasis_region else None,
+        library_categories=[c.strip().lower() for c in data.library_categories if c.strip()],
+        impact_level=(data.impact_level or "low").strip().lower(),
+        rehabilitation=data.rehabilitation,
+        rehabilitation_phase=data.rehabilitation_phase,
+        rehabilitation_goals=[g.strip().lower() for g in data.rehabilitation_goals if g.strip()],
+        injury_conditions=[i.strip().lower() for i in data.injury_conditions if i.strip()],
+        requires_supervision=data.requires_supervision,
+        sport_tags=[s.strip().lower() for s in data.sport_tags if s.strip()],
+        ramp_phase=data.ramp_phase.strip().lower() if data.ramp_phase else None,
+        difficulty_score=data.difficulty_score,
+        home_friendly=data.home_friendly,
+        requires_anchor=data.requires_anchor,
+        requires_bench=data.requires_bench,
+        is_technical_variant=data.is_technical_variant,
+        tags=[t.strip().lower() for t in data.tags if t.strip()],
         equipment_ids=eq_ids,
         contraindicated_injury_ids=inj_ids,
         cues=data.cues.strip() if data.cues else None,
+        safety_notes=data.safety_notes.strip() if data.safety_notes else None,
+        common_mistakes=data.common_mistakes.strip() if data.common_mistakes else None,
+        symptom_response=data.symptom_response.strip() if data.symptom_response else None,
+        media_path=data.media_path,
         video_url=data.video_url.strip() if data.video_url else None,
         is_active=data.is_active,
     )
@@ -339,11 +471,31 @@ def update_exercise(
         )
         updates["equipment_ids"] = eq_ids
         updates["contraindicated_injury_ids"] = inj_ids
+    if "regression_exercise_id" in updates or "progression_exercise_id" in updates:
+        _validate_exercise_links(
+            db,
+            current_id=exercise.id,
+            regression_id=updates.get("regression_exercise_id", exercise.regression_exercise_id),
+            progression_id=updates.get("progression_exercise_id", exercise.progression_exercise_id),
+        )
+    if "family_slug" in updates:
+        updates["family_slug"] = _normalize_family_slug(updates["family_slug"])
     if "primary_muscles" in updates and updates["primary_muscles"] is not None:
         updates["primary_muscles"] = [
             m.strip() for m in updates["primary_muscles"] if m.strip()
         ]
-    for text_field in ("name", "description", "cues", "video_url"):
+    for text_field in (
+        "name",
+        "description",
+        "variant_label",
+        "cues",
+        "safety_notes",
+        "video_url",
+        "body_region",
+        "ramp_phase",
+        "common_mistakes",
+        "symptom_response",
+    ):
         if text_field in updates and updates[text_field] is not None:
             cleaned = updates[text_field].strip()
             updates[text_field] = cleaned or None
@@ -535,9 +687,27 @@ def preview_ai_agent_prompt(
             "athlete_name": target_user.full_name or target_user.email,
             "primary_goal": p.primary_goal.value if p.primary_goal else "general_fitness",
             "coaching_tone": p.coaching_tone.value if p.coaching_tone else "motivational",
+            "intensity_preference": (
+                p.intensity_preference.value if p.intensity_preference else "balanced"
+            ),
             "training_why": p.training_why or "Sin motivación registrada",
             "strength_weekdays": ", ".join(p.strength_weekdays or []) or "sin definir",
             "running_weekdays": ", ".join(p.running_weekdays or []) or "sin definir",
+            "weekday_focus_map": ", ".join(
+                f"{day}: {focus}" for day, focus in (p.weekday_focus_map or {}).items()
+            )
+            or "Lo decide la IA",
+            "weekly_custom_config": (
+                str(p.weekly_custom_config)
+                if getattr(p, "weekly_custom_config", None)
+                else "Sin reglas personalizadas"
+            ),
+            "session_duration_policy": (
+                f"Máximo {p.session_duration_minutes} min por disponibilidad"
+                if p.session_duration_minutes
+                else "Sin límite fijo (la IA define duración incremental)"
+            ),
+            "training_location": p.training_location.value if p.training_location else "mixed",
             "medical_clearance": (
                 "REQUIERE AUTORIZACIÓN MÉDICA" if p.medical_clearance_required else "Sin alertas PAR-Q"
             ),
@@ -562,3 +732,36 @@ def preview_ai_agent_prompt(
         rendered_user_prompt=agent.prompt_template.format_map(variables),
         context_variables=dict(variables),
     )
+
+
+def list_ai_execution_logs(
+    db: Session,
+    *,
+    limit: int = 40,
+    agent_key: str | None = None,
+) -> list[AiExecutionLogPublic]:
+    stmt = select(AiExecutionLog, User.email).join(User, User.id == AiExecutionLog.user_id)
+    if agent_key:
+        stmt = stmt.where(AiExecutionLog.agent_key == agent_key)
+    stmt = stmt.order_by(AiExecutionLog.created_at.desc()).limit(max(1, min(limit, 100)))
+    rows = db.execute(stmt).all()
+    results: list[AiExecutionLogPublic] = []
+    for log, email in rows:
+        item = AiExecutionLogPublic.model_validate(log)
+        item.user_email = email
+        results.append(item)
+    return results
+
+
+def generate_plan_for_user(db: Session, target_user_id: uuid.UUID) -> TrainingPlan:
+    user = db.get(User, target_user_id)
+    if user is None:
+        raise ResourceNotFoundError("No encontramos al atleta solicitado.")
+    return training_plan_service.generate_initial_plan(db, user, force_regenerate=True)
+
+
+def get_user_current_plan(db: Session, target_user_id: uuid.UUID) -> TrainingPlan:
+    user = db.get(User, target_user_id)
+    if user is None:
+        raise ResourceNotFoundError("No encontramos al atleta solicitado.")
+    return training_plan_service.get_current_plan(db, user)

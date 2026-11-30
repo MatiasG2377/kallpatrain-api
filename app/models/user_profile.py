@@ -79,6 +79,12 @@ class CoachingTone(str, enum.Enum):
     DIRECT = "direct"
 
 
+class IntensityPreference(str, enum.Enum):
+    CONSERVATIVE = "conservative"
+    BALANCED = "balanced"
+    CHALLENGING = "challenging"
+
+
 class PreferredTrainingWindow(str, enum.Enum):
     MORNING = "morning"
     MIDDAY = "midday"
@@ -133,6 +139,11 @@ class UserProfile(Base):
         Enum(CoachingTone, name="coaching_tone", values_callable=_enum_values),
         nullable=True,
     )
+    intensity_preference: Mapped[IntensityPreference] = mapped_column(
+        Enum(IntensityPreference, name="intensity_preference", values_callable=_enum_values),
+        default=IntensityPreference.BALANCED,
+        nullable=False,
+    )
     target_race_distance: Mapped[RaceDistance | None] = mapped_column(
         Enum(RaceDistance, name="race_distance", values_callable=_enum_values),
         nullable=True,
@@ -153,6 +164,16 @@ class UserProfile(Base):
     running_days_per_week: Mapped[int | None] = mapped_column(Integer, nullable=True)
     strength_weekdays: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     running_weekdays: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    weekday_focus_map: Mapped[dict[str, str]] = mapped_column(
+        JSON,
+        default=dict,
+        nullable=False,
+    )
+    weekly_custom_config: Mapped[dict] = mapped_column(
+        JSON,
+        default=dict,
+        nullable=False,
+    )
     session_duration_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     preferred_training_window: Mapped[PreferredTrainingWindow | None] = mapped_column(
         Enum(

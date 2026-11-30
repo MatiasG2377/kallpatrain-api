@@ -1,6 +1,6 @@
 import uuid
 
-from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile, status
 
 from app.dependencies import AdminUser, SessionDep
 from app.models.exercise import ExerciseCategory
@@ -15,9 +15,11 @@ from app.schemas.admin import (
     AiAgentPreviewResponse,
     AiAgentPublic,
     AiAgentUpdate,
+    AiExecutionLogPublic,
     EquipmentCreate,
     EquipmentUpdate,
     ExerciseCreate,
+    ExerciseMediaUploadResponse,
     ExercisePublic,
     ExerciseUpdate,
     InjuryTagCreate,
@@ -25,10 +27,14 @@ from app.schemas.admin import (
     UpcomingRaceCreate,
     UpcomingRacePublic,
     UpcomingRaceUpdate,
+    WarmupTemplatePublic,
 )
 from app.schemas.catalog import EquipmentPublic, InjuryTagPublic
+from app.schemas.training_plan import TrainingPlanPublic
 from app.schemas.user import UserPublic
 from app.services import admin_service
+from app.services.ai_orchestrator import AiGenerationError
+from app.services.training_plan_service import PlanNotFoundError
 from app.services.admin_service import (
     InvalidReferenceError,
     ResourceConflictError,
@@ -162,6 +168,9 @@ def list_exercises_admin(
     _admin: AdminUser,
     category: ExerciseCategory | None = Query(default=None),
     difficulty: ExperienceLevel | None = Query(default=None),
+    family_slug: str | None = Query(default=None),
+    library_category: str | None = Query(default=None),
+    muscle_group: str | None = Query(default=None),
     search: str | None = Query(default=None),
     active_only: bool = Query(default=False),
 ) -> list[ExercisePublic]:
@@ -169,9 +178,44 @@ def list_exercises_admin(
         db,
         category=category,
         difficulty=difficulty,
+        family_slug=family_slug,
+        library_category=library_category,
+        muscle_group=muscle_group,
         search=search,
         active_only=active_only,
     )
+
+
+@router.get("/warmups", response_model=list[WarmupTemplatePublic])
+def list_warmups_admin(
+    db: SessionDep,
+    _admin: AdminUser,
+    target_activity: str | None = Query(default=None),
+    active_only: bool = Query(default=False),
+) -> list[WarmupTemplatePublic]:
+    return admin_service.list_warmup_templates(
+        db,
+        target_activity=target_activity,
+        active_only=active_only,
+    )
+
+
+@router.post("/exercises/media", response_model=ExerciseMediaUploadResponse)
+async def upload_exercise_media_admin(
+    _admin: AdminUser,
+    file: UploadFile = File(...),
+    slug_hint: str | None = Form(default=None),
+) -> ExerciseMediaUploadResponse:
+    content = await file.read()
+    try:
+        media_path = admin_service.save_exercise_webp_media(
+            content=content,
+            filename=file.filename,
+            slug_hint=slug_hint,
+        )
+    except InvalidReferenceError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return ExerciseMediaUploadResponse(media_path=media_path)
 
 
 @router.post(
@@ -335,4 +379,44 @@ def preview_ai_agent_admin(
             fallback_user=admin,
         )
     except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get("/ai-logs", response_model=list[AiExecutionLogPublic])
+def list_ai_logs_admin(
+    db: SessionDep,
+    _admin: AdminUser,
+    limit: int = Query(default=40, ge=1, le=100),
+    agent_key: str | None = Query(default=None),
+) -> list[AiExecutionLogPublic]:
+    return admin_service.list_ai_execution_logs(db, limit=limit, agent_key=agent_key)
+
+
+@router.post(
+    "/users/{user_id}/generate-plan",
+    response_model=TrainingPlanPublic,
+    status_code=status.HTTP_201_CREATED,
+)
+def generate_plan_for_user_admin(
+    user_id: uuid.UUID,
+    db: SessionDep,
+    _admin: AdminUser,
+) -> TrainingPlanPublic:
+    try:
+        return admin_service.generate_plan_for_user(db, user_id)
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except AiGenerationError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+
+@router.get("/users/{user_id}/plan", response_model=TrainingPlanPublic)
+def read_user_plan_admin(
+    user_id: uuid.UUID,
+    db: SessionDep,
+    _admin: AdminUser,
+) -> TrainingPlanPublic:
+    try:
+        return admin_service.get_user_current_plan(db, user_id)
+    except (ResourceNotFoundError, PlanNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

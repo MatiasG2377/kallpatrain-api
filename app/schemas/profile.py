@@ -8,6 +8,7 @@ from app.models.user_profile import (
     BiologicalSex,
     CoachingTone,
     ExperienceLevel,
+    IntensityPreference,
     NutritionFocus,
     OccupationActivityLevel,
     PreferredTrainingWindow,
@@ -22,6 +23,107 @@ from app.schemas.metric import AthleteMetricPublic
 from app.schemas.race_event import RaceEventPublic
 
 WEEKDAY_ORDER = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+WEEKDAY_FOCUS_OPTIONS = (
+    "auto",
+    "lower_body",
+    "upper_body",
+    "full_body",
+    "core_rehab",
+    "run_easy",
+    "run_long",
+    "hybrid",
+)
+CUSTOM_RUN_TYPES = (
+    "auto",
+    "none",
+    "caco",
+    "easy_run",
+    "intervals",
+    "tempo",
+    "long_run",
+)
+CUSTOM_MUSCLE_GROUPS = (
+    "full_body",
+    "legs",
+    "glutes",
+    "arms",
+    "chest",
+    "back",
+    "shoulders",
+    "core",
+    "rehab",
+)
+DAILY_ADDON_TYPES = ("legs_rehab", "core", "mobility")
+
+
+class WeeklyDayCustomConfig(BaseModel):
+    """Configuración combinada de fuerza (múltiples grupos) + running para un día concreto."""
+
+    run_type: str = "auto"
+    muscle_groups: list[str] = Field(default_factory=list)
+    notes: str | None = Field(default=None, max_length=250)
+
+    @field_validator("run_type")
+    @classmethod
+    def validate_run_type(cls, value: str) -> str:
+        clean = value.strip().lower()
+        if clean not in CUSTOM_RUN_TYPES:
+            raise ValueError(f"Tipo de running inválido: {clean}")
+        return clean
+
+    @field_validator("muscle_groups")
+    @classmethod
+    def validate_muscle_groups(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            norm = item.strip().lower()
+            if norm not in CUSTOM_MUSCLE_GROUPS:
+                raise ValueError(f"Grupo muscular inválido: {norm}")
+            if norm not in cleaned:
+                cleaned.append(norm)
+        return cleaned
+
+
+class WeeklyCustomConfig(BaseModel):
+    """Reglas avanzadas de semana: refuerzos diarios, nota libre para IA y splits combinados L-D."""
+
+    daily_addons: list[str] = Field(default_factory=list)
+    custom_rules_note: str | None = Field(default=None, max_length=1000)
+    days: dict[str, WeeklyDayCustomConfig] = Field(default_factory=dict)
+
+    @field_validator("daily_addons")
+    @classmethod
+    def validate_daily_addons(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            norm = item.strip().lower()
+            if norm not in DAILY_ADDON_TYPES:
+                raise ValueError(f"Refuerzo diario inválido: {norm}")
+            if norm not in cleaned:
+                cleaned.append(norm)
+        return cleaned
+
+    @field_validator("custom_rules_note")
+    @classmethod
+    def validate_custom_rules_note(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("days")
+    @classmethod
+    def validate_days(
+        cls, value: dict[str, WeeklyDayCustomConfig]
+    ) -> dict[str, WeeklyDayCustomConfig]:
+        normalized: dict[str, WeeklyDayCustomConfig] = {}
+        for day, cfg in value.items():
+            clean_day = day.strip().lower()
+            if clean_day not in WEEKDAY_ORDER:
+                raise ValueError("Usa días válidos de la semana (mon..sun).")
+            if cfg.run_type != "auto" or cfg.muscle_groups or (cfg.notes and cfg.notes.strip()):
+                normalized[clean_day] = cfg
+        return normalized
 
 
 def _normalize_weekdays(values: list[str] | None) -> list[str] | None:
@@ -46,6 +148,7 @@ class UserProfileUpdate(BaseModel):
     primary_goal: TrainingGoal | None = None
     training_why: str | None = Field(default=None, max_length=1000)
     coaching_tone: CoachingTone | None = None
+    intensity_preference: IntensityPreference | None = None
 
     years_training: int | None = Field(default=None, ge=0, le=80)
     strength_experience: ExperienceLevel | None = None
@@ -54,6 +157,8 @@ class UserProfileUpdate(BaseModel):
     running_days_per_week: int | None = Field(default=None, ge=0, le=7)
     strength_weekdays: list[str] | None = None
     running_weekdays: list[str] | None = None
+    weekday_focus_map: dict[str, str] | None = None
+    weekly_custom_config: WeeklyCustomConfig | None = None
     session_duration_minutes: int | None = Field(default=None, ge=10, le=240)
     preferred_training_window: PreferredTrainingWindow | None = None
     timezone: str | None = Field(default=None, max_length=64)
@@ -99,6 +204,25 @@ class UserProfileUpdate(BaseModel):
     def validate_weekdays(cls, value: list[str] | None) -> list[str] | None:
         return _normalize_weekdays(value)
 
+    @field_validator("weekday_focus_map")
+    @classmethod
+    def validate_weekday_focus_map(
+        cls, value: dict[str, str] | None
+    ) -> dict[str, str] | None:
+        if value is None:
+            return None
+        normalized: dict[str, str] = {}
+        for day, focus in value.items():
+            clean_day = day.strip().lower()
+            clean_focus = focus.strip().lower()
+            if clean_day not in WEEKDAY_ORDER:
+                raise ValueError("Usa días válidos de la semana para el foco diario.")
+            if clean_focus not in WEEKDAY_FOCUS_OPTIONS:
+                raise ValueError(f"Foco diario inválido: {clean_focus}")
+            if clean_focus != "auto":
+                normalized[clean_day] = clean_focus
+        return normalized
+
 
 class UserProfilePublic(BaseModel):
     """Representación pública del perfil de usuario."""
@@ -114,6 +238,7 @@ class UserProfilePublic(BaseModel):
     primary_goal: TrainingGoal | None
     training_why: str | None
     coaching_tone: CoachingTone | None
+    intensity_preference: IntensityPreference
     target_race_distance: RaceDistance | None
     target_race_date: date | None
     years_training: int | None
@@ -123,6 +248,8 @@ class UserProfilePublic(BaseModel):
     running_days_per_week: int | None
     strength_weekdays: list[str] | None
     running_weekdays: list[str] | None
+    weekday_focus_map: dict[str, str]
+    weekly_custom_config: WeeklyCustomConfig
     session_duration_minutes: int | None
     preferred_training_window: PreferredTrainingWindow | None
     timezone: str | None

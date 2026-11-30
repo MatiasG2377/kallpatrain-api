@@ -15,10 +15,12 @@ from app.schemas.limitation import (
 from app.schemas.metric import AthleteMetricCreate, AthleteMetricPublic
 from app.schemas.profile import OnboardingSummary, UserProfilePublic, UserProfileUpdate
 from app.schemas.race_event import RaceEventCreate, RaceEventPublic, RaceEventUpdate
+from app.schemas.training_plan import BodyProgressSummaryPublic
 from app.services import (
     evolution_service,
     limitation_service,
     metric_service,
+    muscle_progress_service,
     profile_service,
     race_event_service,
 )
@@ -72,6 +74,15 @@ def read_athlete_evolution(
 ) -> AthleteEvolutionSummary:
     """Devuelve el historial evolutivo del atleta para seguimiento y futuro análisis de rutinas."""
     return evolution_service.get_athlete_evolution(db, current_user)
+
+
+@router.get("/body-progress", response_model=BodyProgressSummaryPublic)
+def read_body_muscle_progress(
+    db: SessionDep,
+    current_user: CurrentUser,
+) -> BodyProgressSummaryPublic:
+    """Devuelve el mapa corporal gamificado (%) por grupo muscular con progresión y decaimiento."""
+    return muscle_progress_service.get_body_progress(db, current_user)
 
 
 @router.get("/equipment", response_model=list[EquipmentPublic])

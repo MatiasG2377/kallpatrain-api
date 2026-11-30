@@ -3,16 +3,29 @@
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 import logging
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.security import hash_password
+from app.db.chest_library_data import build_chest_library
+from app.db.comprehensive_library_data import (
+    EXISTING_SLUG_ENRICHMENTS,
+    build_comprehensive_library,
+    build_warmup_templates,
+)
 from app.db.session import SessionLocal
 from app.models.ai_agent import AgentTriggerAction, AiAgent
 from app.models.athlete_metric import AthleteMetric, MetricSource, MetricType
 from app.models.equipment import Equipment, EquipmentCategory, UserEquipment
-from app.models.exercise import Exercise, ExerciseCategory, MovementPattern
+from app.models.exercise import (
+    Exercise,
+    ExerciseCategory,
+    ExerciseTrackingType,
+    MovementPattern,
+    WarmupTemplate,
+)
 from app.models.limitation import InjuryTag, LimitationSeverity, UserLimitation
 from app.models.race_event import RacePriority, UserRaceEvent
 from app.models.upcoming_race import UpcomingRace
@@ -40,10 +53,21 @@ DEFAULT_EQUIPMENT: list[tuple[str, str, EquipmentCategory]] = [
     ("resistance_bands", "Bandas de resistencia", EquipmentCategory.REHAB),
     ("foam_roller", "Rodillo de espuma / Foam roller", EquipmentCategory.REHAB),
     ("dumbbells", "Mancuernas", EquipmentCategory.STRENGTH),
-    ("barbell_rack", "Barra y discos / Rack", EquipmentCategory.STRENGTH),
+    ("barbell_rack", "Barra y discos / Rack doméstico", EquipmentCategory.STRENGTH),
     ("kettlebell", "Kettlebell / Pesa rusa", EquipmentCategory.STRENGTH),
     ("pullup_bar", "Barra de dominadas", EquipmentCategory.STRENGTH),
     ("bench_box", "Banco o cajón / Escalón", EquipmentCategory.STRENGTH),
+    ("rings", "Anillas de gimnasia", EquipmentCategory.STRENGTH),
+    ("trx", "TRX / Entrenador de suspensión", EquipmentCategory.STRENGTH),
+    ("parallettes", "Paralelas bajas / Parallettes", EquipmentCategory.STRENGTH),
+    ("medicine_ball", "Balón medicinal", EquipmentCategory.STRENGTH),
+    ("weighted_backpack", "Chaleco o mochila lastrada", EquipmentCategory.STRENGTH),
+    ("weighted_vest", "Chaleco lastrado", EquipmentCategory.STRENGTH),
+    ("weight_plate", "Disco suelto", EquipmentCategory.STRENGTH),
+    ("landmine", "Barra con soporte landmine", EquipmentCategory.STRENGTH),
+    ("exercise_ball", "Pelota de estabilidad / Fitball", EquipmentCategory.REHAB),
+    ("towel", "Toalla deslizante o de agarre", EquipmentCategory.REHAB),
+    ("wall", "Pared despejada", EquipmentCategory.REHAB),
     ("jump_rope", "Cuerda para saltar", EquipmentCategory.CARDIO),
     ("treadmill", "Cinta de correr", EquipmentCategory.CARDIO),
     ("stationary_bike", "Bicicleta estática", EquipmentCategory.CARDIO),
@@ -489,6 +513,28 @@ def _seed_exercises_races_and_agents(db: Session) -> None:
             "cues": "Costillas abajo, glúteos activos, respiración controlada.",
         },
         {
+            "slug": "press-mancuernas-pecho",
+            "name": "Press de pecho con mancuernas o suelo",
+            "category": ExerciseCategory.STRENGTH,
+            "movement_pattern": MovementPattern.PUSH,
+            "difficulty": ExperienceLevel.BEGINNER,
+            "primary_muscles": ["pectoral", "hombro anterior", "tríceps"],
+            "equipment": ["dumbbells", "bodyweight"],
+            "contraindicated": ["shoulder_impingement"],
+            "cues": "Escápulas estables, codos a ~45° del torso, bajada controlada en 2 segundos.",
+        },
+        {
+            "slug": "brazos-biceps-triceps",
+            "name": "Brazos combinados (Curl bíceps + Extensión tríceps)",
+            "category": ExerciseCategory.STRENGTH,
+            "movement_pattern": MovementPattern.PULL,
+            "difficulty": ExperienceLevel.BEGINNER,
+            "primary_muscles": ["bíceps", "tríceps", "antebrazos"],
+            "equipment": ["dumbbells", "resistance_bands", "bodyweight"],
+            "contraindicated": ["wrist_elbow"],
+            "cues": "Codos pegados al torso sin balanceo lumbar; controla la fase excéntrica.",
+        },
+        {
             "slug": "rodaje-facil-z2",
             "name": "Rodaje aeróbico suave (Zona 2)",
             "category": ExerciseCategory.RUNNING,
@@ -501,7 +547,7 @@ def _seed_exercises_races_and_agents(db: Session) -> None:
         },
         {
             "slug": "progresion-correr-caminar",
-            "name": "Bloques progresivos correr / caminar",
+            "name": "CACO · Bloques progresivos correr / caminar",
             "category": ExerciseCategory.RUNNING,
             "movement_pattern": MovementPattern.LOCOMOTION,
             "difficulty": ExperienceLevel.BEGINNER,
@@ -510,31 +556,334 @@ def _seed_exercises_races_and_agents(db: Session) -> None:
             "contraindicated": [],
             "cues": "Ideal para readaptación de rodilla o inicio: cadencia ligera y pausas limpias.",
         },
+        {
+            "slug": "intervalos-ritmo-run",
+            "name": "Intervalos progresivos de velocidad controlada",
+            "category": ExerciseCategory.RUNNING,
+            "movement_pattern": MovementPattern.LOCOMOTION,
+            "difficulty": ExperienceLevel.INTERMEDIATE,
+            "pain_threshold_max": 1,
+            "primary_muscles": ["VO2 max", "capacidad anaeróbica", "zancada"],
+            "equipment": ["gps_watch"],
+            "contraindicated": ["shin_splints", "achilles_calf", "knee_anterior"],
+            "cues": "Bloques cortos vivos (ej. 6x1-2 min rápido / 2 min trote suave) manteniendo técnica alta.",
+        },
     ]
 
-    existing_ex = set(db.scalars(select(Exercise.slug)).all())
-    for ex in default_exercises:
-        if ex["slug"] in existing_ex:
+    clamshell_family: list[dict] = [
+        {
+            "slug": "clamshell-base",
+            "name": "Clamshell acostado (base)",
+            "category": ExerciseCategory.REHAB,
+            "movement_pattern": MovementPattern.UNILATERAL,
+            "difficulty": ExperienceLevel.BEGINNER,
+            "family_slug": "clamshell",
+            "variant_label": "Base sin carga",
+            "progression_level": 1,
+            "tracking_type": ExerciseTrackingType.REPS,
+            "is_unilateral": True,
+            "pain_threshold_max": 3,
+            "primary_muscles": ["glúteo medio", "rotadores externos de cadera"],
+            "equipment": ["bodyweight"],
+            "contraindicated": [],
+            "cues": "Pelvis quieta perpendicular al suelo; abre la rodilla sin rotar la zona lumbar.",
+            "safety_notes": "Apto en fase inicial de readaptación si dolor lateral de rodilla/cadera <= 3/10.",
+        },
+        {
+            "slug": "clamshell-con-banda",
+            "name": "Clamshell con banda elástica",
+            "category": ExerciseCategory.REHAB,
+            "movement_pattern": MovementPattern.UNILATERAL,
+            "difficulty": ExperienceLevel.BEGINNER,
+            "family_slug": "clamshell",
+            "variant_label": "Con banda",
+            "progression_level": 2,
+            "tracking_type": ExerciseTrackingType.REPS,
+            "is_unilateral": True,
+            "pain_threshold_max": 2,
+            "primary_muscles": ["glúteo medio", "tensor de la fascia lata"],
+            "equipment": ["resistance_bands"],
+            "contraindicated": [],
+            "cues": "Banda justo encima de las rodillas; pausa 1 segundo arriba controlando el regreso.",
+            "safety_notes": "Requiere banda elástica; si el atleta reporta dolor > 2/10 regresar a clamshell-base.",
+        },
+        {
+            "slug": "clamshell-elevado",
+            "name": "Clamshell elevado en plancha lateral",
+            "category": ExerciseCategory.REHAB,
+            "movement_pattern": MovementPattern.UNILATERAL,
+            "difficulty": ExperienceLevel.INTERMEDIATE,
+            "family_slug": "clamshell",
+            "variant_label": "Elevado",
+            "progression_level": 3,
+            "tracking_type": ExerciseTrackingType.REPS,
+            "is_unilateral": True,
+            "pain_threshold_max": 1,
+            "primary_muscles": ["glúteo medio", "core lateral", "oblicuos"],
+            "equipment": ["bodyweight"],
+            "contraindicated": ["shoulder_impingement"],
+            "cues": "Eleva la cadera en apoyo de antebrazo mientras abres la rodilla superior.",
+            "safety_notes": "Sin carga externa; evitar con hombro sensible y usar solo si dolor <= 1/10.",
+        },
+        {
+            "slug": "clamshell-elevado-con-banda",
+            "name": "Clamshell elevado con banda elástica",
+            "category": ExerciseCategory.REHAB,
+            "movement_pattern": MovementPattern.UNILATERAL,
+            "difficulty": ExperienceLevel.ADVANCED,
+            "family_slug": "clamshell",
+            "variant_label": "Elevado + banda",
+            "progression_level": 4,
+            "tracking_type": ExerciseTrackingType.REPS,
+            "is_unilateral": True,
+            "pain_threshold_max": 0,
+            "primary_muscles": ["glúteo medio", "core lateral", "oblicuos"],
+            "equipment": ["resistance_bands"],
+            "contraindicated": ["shoulder_impingement"],
+            "cues": "Plancha lateral sobre antebrazo con banda encima de rodillas; controla la pelvis.",
+            "safety_notes": "Nivel avanzado: requiere dominio de clamshell elevado sin banda, hombro sano y dolor 0/10.",
+        },
+    ]
+
+    chest_library = build_chest_library()
+    comprehensive_library = build_comprehensive_library()
+    all_seeded_exercises = (
+        default_exercises + clamshell_family + chest_library + comprehensive_library
+    )
+
+    def _infer_muscle_group(ex_dict: dict) -> str:
+        explicit = ex_dict.get("muscle_group")
+        if explicit:
+            return explicit
+        cat = ex_dict.get("category")
+        mp = ex_dict.get("movement_pattern")
+        prim = " ".join(ex_dict.get("primary_muscles", [])).lower()
+        if cat == ExerciseCategory.RUNNING or mp == MovementPattern.LOCOMOTION:
+            return "cardio"
+        if cat == ExerciseCategory.CORE or mp == MovementPattern.CORE:
+            return "core"
+        if "pectoral" in prim:
+            return "pecho"
+        if "deltoides" in prim or "hombro" in prim or "manguito" in prim or "escapul" in prim:
+            return "hombros"
+        if "bíceps" in prim or "tríceps" in prim or "antebrazo" in prim:
+            return "brazos"
+        if "dorsal" in prim or "romboides" in prim or "trapecio" in prim or "erector" in prim:
+            return "espalda"
+        if "glúteo" in prim:
+            return "gluteos"
+        return "piernas"
+
+    MULTI_SPORT_UPGRADES: dict[str, list[str]] = {
+        "band-pull-apart": ["volleyball", "tennis", "basketball", "general"],
+        "scapular-pushups": ["tennis", "volleyball", "basketball", "general"],
+        "bird-dog": ["cycling", "running", "soccer", "tennis", "general"],
+        "copenhagen-plank": ["soccer", "basketball", "tennis", "running", "general"],
+        "side-plank-hip-adduction": ["soccer", "basketball", "tennis", "running", "general"],
+        "hip-airplane": ["running", "soccer", "basketball", "tennis", "general"],
+        "lateral-hip-drop": ["running", "soccer", "basketball", "tennis", "general"],
+        "medball-rotational-throw": ["tennis", "basketball", "soccer", "volleyball", "general"],
+        "wall-sit": ["cycling", "running", "basketball", "volleyball", "general"],
+        "bent-knee-calf-raise": ["running", "basketball", "soccer", "volleyball", "general"],
+        "tibialis-raises-wall": ["running", "basketball", "soccer", "volleyball", "general"],
+        "tibialis-dorsiflexion-band": ["running", "basketball", "soccer", "general"],
+        "progresion-correr-caminar": ["running", "soccer", "general"],
+        "rodaje-facil-z2": ["running", "cycling", "soccer", "general"],
+        "intervalos-ritmo-run": ["running", "soccer", "basketball", "general"],
+    }
+    GENERAL_USE_CATS = {
+        "upper_body",
+        "lower_body",
+        "core",
+        "full_body",
+        "mobility",
+        "flexibility",
+        "activation",
+        "stability",
+        "warmup_ramp",
+        "cooldown",
+    }
+
+    existing_ex = {ex.slug: ex for ex in db.scalars(select(Exercise)).all()}
+    for ex in all_seeded_exercises:
+        enrich = EXISTING_SLUG_ENRICHMENTS.get(ex["slug"], {})
+        merged = {**ex, **enrich}
+        raw_lib_cats = list(merged.get("library_categories") or [])
+        raw_sports = list(merged.get("sport_tags") or [])
+        if ex["slug"] in MULTI_SPORT_UPGRADES:
+            for sp in MULTI_SPORT_UPGRADES[ex["slug"]]:
+                if sp not in raw_sports:
+                    raw_sports.append(sp)
+                if sp != "general" and f"sports_{sp}" not in raw_lib_cats:
+                    raw_lib_cats.append(f"sports_{sp}")
+        if not raw_sports or any(c in GENERAL_USE_CATS for c in raw_lib_cats):
+            if "general" not in raw_sports:
+                raw_sports.append("general")
+            if "sports_general" not in raw_lib_cats:
+                raw_lib_cats.append("sports_general")
+        merged["library_categories"] = list(dict.fromkeys(raw_lib_cats))
+        merged["sport_tags"] = list(dict.fromkeys(raw_sports))
+        inferred_group = _infer_muscle_group(merged)
+        existing_row = existing_ex.get(ex["slug"])
+        if existing_row is not None:
+            if merged.get("description") and (
+                not existing_row.description
+                or existing_row.description.startswith("Controla escápulas y alinea codos")
+            ):
+                existing_row.description = merged["description"]
+            elif not existing_row.description and merged.get("cues"):
+                existing_row.description = merged["cues"]
+            if existing_row.muscle_group is None or enrich.get("muscle_group"):
+                existing_row.muscle_group = inferred_group
+            if not existing_row.secondary_muscles and merged.get("secondary_muscles"):
+                existing_row.secondary_muscles = merged["secondary_muscles"]
+            if existing_row.emphasis_region is None and merged.get("emphasis_region"):
+                existing_row.emphasis_region = merged["emphasis_region"]
+            if not existing_row.tags and merged.get("tags"):
+                existing_row.tags = merged["tags"]
+            if not existing_row.body_region and merged.get("body_region"):
+                existing_row.body_region = merged["body_region"]
+            if not existing_row.subgroups and merged.get("subgroups"):
+                existing_row.subgroups = merged["subgroups"]
+            if merged.get("library_categories"):
+                merged_cats = list(
+                    dict.fromkeys(
+                        list(existing_row.library_categories or [])
+                        + list(merged["library_categories"])
+                    )
+                )
+                existing_row.library_categories = merged_cats
+            if merged.get("impact_level") and (
+                existing_row.impact_level == "low" or merged["impact_level"] != "low"
+            ):
+                existing_row.impact_level = merged["impact_level"]
+            if merged.get("rehabilitation"):
+                existing_row.rehabilitation = True
+            if (
+                existing_row.rehabilitation_phase is None
+                and merged.get("rehabilitation_phase") is not None
+            ):
+                existing_row.rehabilitation_phase = merged["rehabilitation_phase"]
+            if not existing_row.rehabilitation_goals and merged.get("rehabilitation_goals"):
+                existing_row.rehabilitation_goals = merged["rehabilitation_goals"]
+            if not existing_row.injury_conditions and merged.get("injury_conditions"):
+                existing_row.injury_conditions = merged["injury_conditions"]
+            if merged.get("requires_supervision"):
+                existing_row.requires_supervision = True
+            if merged.get("sport_tags"):
+                existing_row.sport_tags = list(
+                    dict.fromkeys(
+                        list(existing_row.sport_tags or []) + list(merged["sport_tags"])
+                    )
+                )
+            if existing_row.ramp_phase is None and merged.get("ramp_phase"):
+                existing_row.ramp_phase = merged["ramp_phase"]
+            if not existing_row.common_mistakes and merged.get("common_mistakes"):
+                existing_row.common_mistakes = merged["common_mistakes"]
+            if existing_row.symptom_response is None and merged.get("symptom_response"):
+                existing_row.symptom_response = merged["symptom_response"]
+            if merged.get("family_slug") and (
+                existing_row.family_slug is None or enrich.get("family_slug")
+            ):
+                existing_row.family_slug = merged["family_slug"]
+            if merged.get("progression_level") is not None and (
+                enrich.get("progression_level") or existing_row.slug == "copenhagen-plank"
+            ):
+                existing_row.progression_level = merged["progression_level"]
+            if merged.get("variant_label") and (
+                existing_row.variant_label is None or enrich.get("variant_label")
+            ):
+                existing_row.variant_label = merged["variant_label"]
+            if "is_technical_variant" in merged and merged.get("is_technical_variant") is not None:
+                existing_row.is_technical_variant = merged["is_technical_variant"]
+            db.add(existing_row)
             continue
-        db.add(
-            Exercise(
-                slug=ex["slug"],
-                name=ex["name"],
-                description=ex["cues"],
-                category=ex["category"],
-                movement_pattern=ex["movement_pattern"],
-                difficulty=ex["difficulty"],
-                primary_muscles=ex["primary_muscles"],
-                equipment_ids=[
-                    eq_by_slug[s] for s in ex["equipment"] if s in eq_by_slug
-                ],
-                contraindicated_injury_ids=[
-                    inj_by_slug[s] for s in ex["contraindicated"] if s in inj_by_slug
-                ],
-                cues=ex["cues"],
-                is_active=True,
-            )
+
+        created_ex = Exercise(
+            slug=merged["slug"],
+            name=merged["name"],
+            description=merged.get("description") or merged["cues"],
+            category=merged["category"],
+            movement_pattern=merged["movement_pattern"],
+            difficulty=merged["difficulty"],
+            difficulty_score=merged.get("difficulty_score", 4),
+            family_slug=merged.get("family_slug"),
+            variant_label=merged.get("variant_label"),
+            progression_level=merged.get("progression_level", 1),
+            tracking_type=merged.get("tracking_type", ExerciseTrackingType.REPS),
+            is_unilateral=merged.get("is_unilateral", False),
+            pain_threshold_max=merged.get("pain_threshold_max", 2),
+            muscle_group=inferred_group,
+            body_region=merged.get("body_region"),
+            primary_muscles=merged["primary_muscles"],
+            secondary_muscles=merged.get("secondary_muscles", []),
+            subgroups=merged.get("subgroups", []),
+            emphasis_region=merged.get("emphasis_region"),
+            library_categories=merged.get("library_categories", []),
+            impact_level=merged.get("impact_level", "low"),
+            rehabilitation=merged.get("rehabilitation", False),
+            rehabilitation_phase=merged.get("rehabilitation_phase"),
+            rehabilitation_goals=merged.get("rehabilitation_goals", []),
+            injury_conditions=merged.get("injury_conditions", []),
+            requires_supervision=merged.get("requires_supervision", False),
+            sport_tags=merged.get("sport_tags", []),
+            ramp_phase=merged.get("ramp_phase"),
+            home_friendly=merged.get("home_friendly", True),
+            requires_anchor=merged.get("requires_anchor", False),
+            requires_bench=merged.get("requires_bench", False),
+            is_technical_variant=merged.get("is_technical_variant", False),
+            tags=merged.get("tags", []),
+            equipment_ids=[
+                eq_by_slug[s] for s in merged["equipment"] if s in eq_by_slug
+            ],
+            contraindicated_injury_ids=[
+                inj_by_slug[s] for s in merged["contraindicated"] if s in inj_by_slug
+            ],
+            cues=merged["cues"],
+            safety_notes=merged.get("safety_notes"),
+            common_mistakes=merged.get("common_mistakes"),
+            symptom_response=merged.get("symptom_response"),
+            is_active=True,
         )
+        db.add(created_ex)
+        db.flush()
+        existing_ex[created_ex.slug] = created_ex
+
+    # Vincula escaleras de progresión/regresión para TODAS las familias no técnicas
+    families_by_slug: dict[str, list[Exercise]] = {}
+    for ex_row in existing_ex.values():
+        if ex_row.family_slug and not ex_row.is_technical_variant:
+            families_by_slug.setdefault(ex_row.family_slug, []).append(ex_row)
+
+    for family_members in families_by_slug.values():
+        if len(family_members) < 2:
+            continue
+        ordered = sorted(
+            family_members,
+            key=lambda item: (item.progression_level, item.difficulty_score, item.slug),
+        )
+        for idx, current in enumerate(ordered):
+            prev_ex = ordered[idx - 1] if idx > 0 else None
+            next_ex = ordered[idx + 1] if idx + 1 < len(ordered) else None
+            current.regression_exercise_id = prev_ex.id if prev_ex else None
+            current.progression_exercise_id = next_ex.id if next_ex else None
+            db.add(current)
+
+    # Enlaza automáticamente clips .webp locales si existen en media/exercises/<slug>.webp
+    exercises_media_dir = Path(__file__).resolve().parents[2] / "media" / "exercises"
+    if exercises_media_dir.exists():
+        for ex_row in existing_ex.values():
+            clip_file = exercises_media_dir / f"{ex_row.slug}.webp"
+            if ex_row.media_path is None and clip_file.exists():
+                ex_row.media_path = f"/media/exercises/{ex_row.slug}.webp"
+                db.add(ex_row)
+
+    # Plantillas de calentamiento RAMP listas para usar
+    existing_warmups = {wt.slug for wt in db.scalars(select(WarmupTemplate)).all()}
+    for wt_data in build_warmup_templates():
+        if wt_data["slug"] in existing_warmups:
+            continue
+        db.add(WarmupTemplate(**wt_data, is_active=True))
 
     today = date.today()
     default_races = [
@@ -599,86 +948,45 @@ def _seed_exercises_races_and_agents(db: Session) -> None:
 
     default_agents = [
         {
-            "key": "weekly_plan_architect",
-            "name": "Arquitecto de Plan Híbrido",
-            "role_description": "Diseña microciclos semanales combinando fuerza, running y readaptación según agenda L-D y equipo.",
-            "trigger_action": AgentTriggerAction.ON_GENERATE_WEEKLY_PLAN,
+            "key": "onboarding_plan_architect",
+            "name": "Arquitecto de Onboarding y Plan Inicial",
+            "role_description": (
+                "Analiza todos los datos del onboarding (meta, PAR-Q, molestias, equipo y agenda L-D) "
+                "para generar diagnóstico inicial, macro-fases y Semana 1 segura."
+            ),
+            "trigger_action": AgentTriggerAction.ON_ONBOARDING_COMPLETE,
             "model_name": "gemini-2.5-flash",
             "temperature": Decimal("0.25"),
             "max_tokens": 3000,
-            "allowed_tools": ["read_user_profile", "read_exercises_catalog", "read_limitations"],
+            "allowed_tools": [
+                "read_user_profile",
+                "read_exercises_catalog",
+                "read_limitations",
+                "read_upcoming_races",
+            ],
             "system_prompt": (
-                "Eres el entrenador principal de KallpaTrain. Tu tono debe ser {coaching_tone}. "
-                "NUNCA prescribas ejercicios contraindicados para las lesiones activas del atleta ni "
-                "superes la duración de sesión configurada. Si medical_clearance indica alerta, "
-                "limita la intensidad a RPE 6-7 y recuerda autorización médica."
+                "Eres el entrenador principal de KallpaTrain al cierre del onboarding. Tu tono es {coaching_tone} "
+                "y el nivel de exigencia deseado es {intensity_preference}. Construye el diagnóstico inicial, las "
+                "macro-fases incrementales y Semana 1 usando exclusivamente ejercicios seguros del catálogo. "
+                "Respeta el foco diario ({weekday_focus_map}), la personalización avanzada/reglas libres del atleta "
+                "({weekly_custom_config}) —por ejemplo micro-dosis diarias de pierna/glúteo para rehabilitación o "
+                "combinaciones brazos+pecho/CACO/intervalos— y la política de duración ({session_duration_policy}): "
+                "si es flexible, escala minutos según distancia y fase (ej. 5 km -> 20 km). "
+                "NUNCA prescribas ejercicios contraindicados ni superes RPE 6 si hay alerta PAR-Q o dolor >= 3/10."
             ),
             "prompt_template": (
                 "Atleta: {athlete_name}\n"
-                "Objetivo: {primary_goal} | Motivación: {training_why}\n"
-                "Agenda fuerza: {strength_weekdays} | Running: {running_weekdays}\n"
+                "Objetivo: {primary_goal} | Exigencia: {intensity_preference} | Motivación: {training_why}\n"
+                "Agenda fuerza: {strength_weekdays} | Running: {running_weekdays} | Lugar: {training_location}\n"
+                "Foco personalizado por día: {weekday_focus_map}\n"
+                "Personalización avanzada y reglas libres: {weekly_custom_config}\n"
+                "Política de duración: {session_duration_policy}\n"
                 "Seguridad PAR-Q: {medical_clearance}\n"
                 "Molestias activas: {active_limitations}\n"
                 "Equipo disponible: {available_equipment}\n"
-                "Catálogo activo ({exercises_catalog_count}): {exercises_sample}\n"
-                "Notas: {notes_for_ai}\n"
-                "Genera un microciclo equilibrado respetando las reglas de recuperación 24h."
-            ),
-        },
-        {
-            "key": "rehab_safety_guard",
-            "name": "Guardián de Seguridad y Readaptación",
-            "role_description": "Evalúa reportes de dolor 0-10 / regla 24h y ajusta cargas o bloquea ejercicios riesgosos.",
-            "trigger_action": AgentTriggerAction.ON_PAIN_REPORT,
-            "model_name": "gemini-2.5-flash",
-            "temperature": Decimal("0.15"),
-            "max_tokens": 1500,
-            "allowed_tools": ["read_limitations", "read_exercises_catalog", "flag_safety_deload"],
-            "system_prompt": (
-                "Eres el especialista conservador de readaptación de KallpaTrain. Prioridad absoluta: "
-                "proteger articulaciones y aplicar regla de dolor 0-2/10 aceptable, >=3/10 reducir carga."
-            ),
-            "prompt_template": (
-                "Revisa el estado de {athlete_name}.\n"
-                "PAR-Q: {medical_clearance}\n"
-                "Limitaciones activas: {active_limitations}\n"
-                "Sugiere sustituciones seguras del catálogo y criterios claros de detención."
-            ),
-        },
-        {
-            "key": "onboarding_profiler",
-            "name": "Perfilador de Onboarding",
-            "role_description": "Traduce notas libres del atleta y bienvenida inicial sin fricción.",
-            "trigger_action": AgentTriggerAction.ON_ONBOARDING_COMPLETE,
-            "model_name": "gemini-2.5-flash",
-            "temperature": Decimal("0.40"),
-            "max_tokens": 1200,
-            "allowed_tools": ["read_user_profile", "read_upcoming_races"],
-            "system_prompt": (
-                "Resume el punto de partida del atleta con tono {coaching_tone}, resaltando fortalezas, "
-                "cuidados articulares y primer hito realista."
-            ),
-            "prompt_template": (
-                "Da la bienvenida a {athlete_name} considerando su meta {primary_goal}, "
-                "motivación '{training_why}' y notas '{notes_for_ai}'."
-            ),
-        },
-        {
-            "key": "workout_feedback_coach",
-            "name": "Coach de Feedback Post-Sesión",
-            "role_description": "Analiza RPE, sensaciones post-entrenamiento y evolución longitudinal.",
-            "trigger_action": AgentTriggerAction.ON_WORKOUT_COMPLETE,
-            "model_name": "gemini-2.5-flash",
-            "temperature": Decimal("0.35"),
-            "max_tokens": 1200,
-            "allowed_tools": ["read_user_profile", "read_evolution_metrics"],
-            "system_prompt": (
-                "Responde en español claro con tono {coaching_tone}. Valida fatiga, sueño y molestias "
-                "antes de sugerir progresión de carga."
-            ),
-            "prompt_template": (
-                "Evalúa la sesión completada por {athlete_name}. Limitaciones activas: {active_limitations}. "
-                "Indica si conviene progresar, mantener o descargar."
+                "Catálogo seguro ({exercises_catalog_count}): {exercises_sample}\n"
+                "Notas del atleta: {notes_for_ai}\n"
+                "Genera diagnóstico inicial, macro-fases incrementales y Semana 1 equilibrada."
             ),
         },
     ]

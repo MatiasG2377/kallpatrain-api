@@ -7,11 +7,12 @@ from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.core.config import get_settings
 from app.db.seed import ensure_default_catalogs, seed_dev_data
 from app.db.session import SessionLocal, check_db_connection
-from app.routers import admin, auth, catalogs, onboarding, users
+from app.routers import admin, auth, catalogs, onboarding, plans, users
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -148,7 +149,15 @@ app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(catalogs.router)
 app.include_router(onboarding.router)
+app.include_router(plans.router)
 app.include_router(admin.router)
+
+(settings.media_root_path / "exercises").mkdir(parents=True, exist_ok=True)
+app.mount(
+    "/media",
+    StaticFiles(directory=str(settings.media_root_path)),
+    name="media",
+)
 
 @app.get("/", tags=["root"])
 def read_root() -> dict[str, str]:

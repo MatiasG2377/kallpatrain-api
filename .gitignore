@@ -23,3 +23,9 @@ __pycache__/
 Thumbs.db
 .vscode/
 .idea/
+
+# Media subida en ejecución
+media/*
+!media/exercises/
+media/exercises/*
+!media/exercises/.gitkeep

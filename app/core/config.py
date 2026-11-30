@@ -1,5 +1,9 @@
 from functools import lru_cache
+from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
@@ -14,10 +18,18 @@ class Settings(BaseSettings):
         "postgresql+psycopg://kallpatrain:kallpatrain_dev_password@localhost:5432/kallpatrain"
     )
     cors_origins: list[str] = ["*"]
-    
+
     jwt_secret_key: str = "dev-insecure-secret-change-me"
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
+    media_root: str = "media"
+    gemini_api_key: str | None = None
+    ai_enable_fallback: bool = True
+
+    @property
+    def media_root_path(self) -> Path:
+        raw = Path(self.media_root)
+        return raw if raw.is_absolute() else BACKEND_DIR / raw
 
     model_config = SettingsConfigDict(
         env_file=".env",
