@@ -776,7 +776,7 @@ def _seed_exercises_races_and_agents(db: Session) -> None:
                 existing_row.rehabilitation_phase = merged["rehabilitation_phase"]
             if not existing_row.rehabilitation_goals and merged.get("rehabilitation_goals"):
                 existing_row.rehabilitation_goals = merged["rehabilitation_goals"]
-            if not existing_row.injury_conditions and merged.get("injury_conditions"):
+            if (not existing_row.injury_conditions and merged.get("injury_conditions")) or enrich.get("injury_conditions"):
                 existing_row.injury_conditions = merged["injury_conditions"]
             if merged.get("requires_supervision"):
                 existing_row.requires_supervision = True
@@ -806,6 +806,10 @@ def _seed_exercises_races_and_agents(db: Session) -> None:
                 existing_row.variant_label = merged["variant_label"]
             if "is_technical_variant" in merged and merged.get("is_technical_variant") is not None:
                 existing_row.is_technical_variant = merged["is_technical_variant"]
+            if enrich.get("equipment"):
+                existing_row.equipment_ids = [
+                    eq_by_slug[s] for s in enrich["equipment"] if s in eq_by_slug
+                ]
             db.add(existing_row)
             continue
 

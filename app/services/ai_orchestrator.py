@@ -730,8 +730,11 @@ def _build_deterministic_fallback_plan(
     arms_ex = [
         e
         for e in strength_ex
-        if "bíceps" in (e.primary_muscles or [])
-        or "tríceps" in (e.primary_muscles or [])
+        if any(
+            k in m.lower()
+            for m in (e.primary_muscles or [])
+            for k in ("bíceps", "tríceps", "braquial", "braquiorradial")
+        )
         or "brazos" in e.slug
     ]
     back_ex = [
@@ -746,6 +749,18 @@ def _build_deterministic_fallback_plan(
     ]
     core_ex = [e for e in ctx.safe_exercises if e.category == ExerciseCategory.CORE]
     run_ex = [e for e in ctx.safe_exercises if e.category == ExerciseCategory.RUNNING]
+    stretch_ex = [
+        e
+        for e in ctx.safe_exercises
+        if "flexibility" in (e.library_categories or [])
+        or "cooldown" in (e.library_categories or [])
+    ]
+    active_injuries = {
+        lim.injury_tag.slug for lim in ctx.summary.limitations if lim.is_active
+    }
+    injury_stretches = [
+        e for e in stretch_ex if set(e.injury_conditions or []) & active_injuries
+    ]
     caco_ex = next((e for e in run_ex if "correr-caminar" in e.slug), None)
     intervals_ex = next((e for e in run_ex if "intervalos" in e.slug), None)
     easy_run_ex = next((e for e in run_ex if "rodaje-facil" in e.slug), None)
@@ -950,6 +965,33 @@ def _build_deterministic_fallback_plan(
                 _append_item(picked_run, SessionBlockType.CARDIO, 1, rx, 0)
             elif rehab_ex:
                 _append_item(rehab_ex[0], SessionBlockType.REHAB, 3, "12 reps controladas", 45)
+
+        if injury_stretches:
+            cooldown_ex = injury_stretches[idx % len(injury_stretches)]
+        else:
+            is_upper_day = day_focus == "upper_body" or (
+                custom_groups and set(custom_groups) <= {"chest", "back", "arms", "shoulders"}
+            )
+            regional_stretches = [
+                e
+                for e in stretch_ex
+                if (
+                    (
+                        is_upper_day
+                        and (e.muscle_group or "") in ("pecho", "espalda", "hombros", "brazos")
+                        and not any(
+                            k in m.lower()
+                            for m in (e.primary_muscles or [])
+                            for k in ("isquio", "cuádriceps", "cuadriceps", "glúteo", "gluteo", "pantorrilla", "sóleo", "soleo")
+                        )
+                    )
+                    or (not is_upper_day and (e.muscle_group or "") in ("piernas", "gluteos", "espalda"))
+                )
+            ]
+            pool_stretch = regional_stretches or stretch_ex
+            cooldown_ex = pool_stretch[idx % len(pool_stretch)] if pool_stretch else None
+        cooldown_block = SessionBlockType.REHAB if injury_stretches else SessionBlockType.ACCESSORY
+        _append_item(cooldown_ex, cooldown_block, 2, "30 s suave por lado", 15)
 
         if custom_groups or custom_run not in ("auto", "none"):
             title_parts: list[str] = [

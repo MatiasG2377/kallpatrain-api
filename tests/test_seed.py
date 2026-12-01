@@ -56,7 +56,8 @@ def test_seed_dev_data_is_idempotent_and_populates_evolution(
         (ex.description or "").strip() and not (ex.description or "").startswith("Controla escápulas y alinea codos")
         for ex in all_ex
     )
-    assert len(exercises_with_media) == 237
+    assert len(all_ex) == 306
+    assert len(exercises_with_media) == 306
     assert all(ex.sport_tags for ex in all_ex)
     assert all(ex.family_slug for ex in all_ex)
     assert any("sports_general" in (ex.library_categories or []) for ex in all_ex)
@@ -119,6 +120,44 @@ def test_seed_dev_data_is_idempotent_and_populates_evolution(
         "bear-crawl",
         "inchworm-pushup",
         "wrist-forearm-rehab-pack",
+        "itb-standing-stretch",
+        "tfl-side-lying-stretch",
+        "standing-quad-stretch",
+        "supine-hamstring-band-stretch",
+        "shin-anterior-tibialis-stretch",
+        "adductor-butterfly-frog-stretch",
+        "supine-lumbar-twist-stretch",
+        "childs-pose-lat-reach",
+        "cross-body-posterior-shoulder-stretch",
+        "upper-trap-levator-neck-stretch",
+        "tricep-lat-overhead-stretch",
+        "forearm-wrist-flexor-extensor-stretch",
+        "banded-rdl",
+        "lateral-hip-drop",
+        "lateral-hip-drop-band",
+        "curtsy-squat-band",
+        "single-leg-glute-bridge-band",
+        "hip-thrust-band",
+        "sliding-hamstring-curl-towel",
+        "goblet-squat-home",
+        "banded-squat",
+        "bulgarian-split-squat-band",
+        "towel-isometric-row-door",
+        "superman-back-extension",
+        "band-overhead-tricep-extension",
+        "bodyweight-tricep-extension",
+        "side-plank-knee",
+        "frog-rockers-mobility",
+        "shin-box-hip-extension",
+        "lizard-pose-elbow-instep",
+        "cossack-squat-flow",
+        "crab-reach-thoracic-bridge",
+        "shoulder-cars-360",
+        "hip-cars-standing",
+        "banded-ankle-distraction",
+        "banded-hip-distraction",
+        "jefferson-curl-light",
+        "beast-to-crab-flow",
     }.issubset(media_slugs)
 
     login_res = client.post(

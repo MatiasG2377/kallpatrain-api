@@ -518,5 +518,38 @@ def test_recovery_return_mode_blocks_10km_and_tracks_stepwise_progression(
     assert ctx_after_checkin.recovery_stage == "1km_2km_return"
 
 
+def test_generated_plan_includes_injury_targeted_cooldown_stretches(
+    client, db_session: Session, monkeypatch
+):
+    seed_dev_data(db_session)
+    monkeypatch.setattr(get_settings(), "gemini_api_key", None)
+
+    _, headers = register_and_login(client, email="itb@kallpatrain.com")
+    _complete_onboarding(
+        client,
+        headers,
+        equipment_slugs=["bodyweight", "resistance_bands"],
+        limitation_pain=2,
+        injury_slug="knee_lateral",
+    )
+
+    res = client.post("/users/me/plan/generate", headers=headers)
+    assert res.status_code == 201, res.text
+    sessions = res.json()["sessions"]
+    stretch_slugs = {
+        item["exercise"]["slug"]
+        for s in sessions
+        for item in s["items"]
+        if item.get("exercise") and "flexibility" in (item["exercise"].get("library_categories") or [])
+    }
+    assert stretch_slugs & {
+        "itb-standing-stretch",
+        "tfl-side-lying-stretch",
+        "figure-four-piriformis-stretch",
+        "adductor-butterfly-frog-stretch",
+    }
+
+
+
 
 
