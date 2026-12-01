@@ -56,13 +56,29 @@ def test_seed_dev_data_is_idempotent_and_populates_evolution(
         (ex.description or "").strip() and not (ex.description or "").startswith("Controla escápulas y alinea codos")
         for ex in all_ex
     )
-    assert len(exercises_with_media) == 208
+    assert len(exercises_with_media) == 237
     assert all(ex.sport_tags for ex in all_ex)
+    assert all(ex.family_slug for ex in all_ex)
     assert any("sports_general" in (ex.library_categories or []) for ex in all_ex)
     missing_media = [ex.slug for ex in all_ex if ex.media_path is None]
     assert missing_media == []
     media_slugs = {ex.slug for ex in exercises_with_media}
     assert {
+        "band-biceps-curl",
+        "dumbbell-biceps-curl",
+        "dumbbell-hammer-curl",
+        "towel-isometric-biceps-curl",
+        "chin-up-supino",
+        "bench-tricep-dips",
+        "band-tricep-pushdown",
+        "band-seated-row",
+        "band-face-pull",
+        "band-lat-pulldown",
+        "pike-pushup",
+        "dumbbell-overhead-shoulder-press",
+        "banded-good-morning",
+        "hip-thrust-home",
+        "hollow-body-hold",
         "clamshell-base",
         "puente-gluteos",
         "elevacion-pantorrillas",

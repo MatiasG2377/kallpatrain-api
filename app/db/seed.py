@@ -666,7 +666,7 @@ def _seed_exercises_races_and_agents(db: Session) -> None:
             return "pecho"
         if "deltoides" in prim or "hombro" in prim or "manguito" in prim or "escapul" in prim:
             return "hombros"
-        if "bíceps" in prim or "tríceps" in prim or "antebrazo" in prim:
+        if "bíceps" in prim or "tríceps" in prim or "antebrazo" in prim or "braquial" in prim or "braquiorradial" in prim:
             return "brazos"
         if "dorsal" in prim or "romboides" in prim or "trapecio" in prim or "erector" in prim:
             return "espalda"
@@ -743,6 +743,16 @@ def _seed_exercises_races_and_agents(db: Session) -> None:
                 existing_row.tags = merged["tags"]
             if not existing_row.body_region and merged.get("body_region"):
                 existing_row.body_region = merged["body_region"]
+            elif existing_row.body_region == "hombro":
+                existing_row.body_region = "hombros"
+            elif enrich.get("body_region"):
+                existing_row.body_region = enrich["body_region"]
+            if enrich.get("difficulty"):
+                existing_row.difficulty = enrich["difficulty"]
+            if enrich.get("difficulty_score") is not None:
+                existing_row.difficulty_score = enrich["difficulty_score"]
+            if enrich.get("primary_muscles"):
+                existing_row.primary_muscles = enrich["primary_muscles"]
             if not existing_row.subgroups and merged.get("subgroups"):
                 existing_row.subgroups = merged["subgroups"]
             if merged.get("library_categories"):
