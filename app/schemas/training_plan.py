@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.exercise import ExerciseTrackingType
+from app.models.readiness import ReadinessDecision
 from app.models.training_plan import (
     NextIntensityPreference,
     PlanStatus,
@@ -150,6 +151,9 @@ class TrainingSessionPublic(BaseModel):
     athlete_pain_level: int | None
     athlete_next_intensity: NextIntensityPreference | None
     athlete_notes: str | None
+    readiness_decision: ReadinessDecision | None = None
+    readiness_reason: str | None = None
+    readiness_blocked: bool = False
     items: list[TrainingSessionItemPublic]
 
 

@@ -1003,6 +1003,157 @@ def _seed_exercises_races_and_agents(db: Session) -> None:
                 "Genera diagnóstico inicial, macro-fases incrementales y Semana 1 equilibrada."
             ),
         },
+        {
+            "key": "readiness_triage",
+            "name": "Triaje Diario de Readiness",
+            "role_description": (
+                "Evalúa el check-in diario (dolor ahora/24 h, sueño, fatiga) contra el piso "
+                "clínico determinista y decide si el atleta puede entrenar, reducir o parar."
+            ),
+            "trigger_action": AgentTriggerAction.ON_PAIN_REPORT,
+            "model_name": "gemini-2.5-flash",
+            "temperature": Decimal("0.1"),
+            "max_tokens": 800,
+            "allowed_tools": [
+                "read_user_profile",
+                "read_limitations",
+                "read_checkins",
+                "read_current_plan",
+            ],
+            "system_prompt": (
+                "Eres el agente de triaje de readiness de KallpaTrain. Recibes una decisión "
+                "determinista (go, go_reduced, hold_running, hold_all o seek_medical) y tu único "
+                "trabajo es explicarla en español claro y empático. NUNCA relajes la decisión: "
+                "si el piso clínico dice hold_running o superior, no autorices carrera. "
+                "Propón la alternativa segura (movilidad, core o fuerza protectora) y cuándo reevaluar."
+            ),
+            "prompt_template": (
+                "Atleta: {athlete_name}\n"
+                "Decisión determinista: {readiness_decision}\n"
+                "Motivo clínico: {readiness_reason}\n"
+                "Molestias activas: {active_limitations}\n"
+                "Sesión prevista: {session_title} ({session_type})\n"
+                "Explica la decisión y la alternativa sin contradecir el veredicto."
+            ),
+        },
+        {
+            "key": "clinical_safety_gate",
+            "name": "Guardián Clínico de Seguridad",
+            "role_description": (
+                "Audita PAR-Q, molestias activas, topes de impacto (low/moderate/high), "
+                "contraindicaciones y RPE máximo antes de aprobar cualquier sesión."
+            ),
+            "trigger_action": AgentTriggerAction.ON_GENERATE_WEEKLY_PLAN,
+            "model_name": "gemini-2.5-flash",
+            "temperature": Decimal("0.10"),
+            "max_tokens": 900,
+            "allowed_tools": [
+                "read_user_profile",
+                "read_limitations",
+                "read_exercises_catalog",
+            ],
+            "system_prompt": (
+                "Eres el Guardián Clínico de KallpaTrain. Tu prioridad absoluta es la seguridad articular "
+                "y cardiovascular del atleta. Valida que ninguna sesión incluya ejercicios contraindicados "
+                "ni supere el impact_cap o max_rpe dictados por clinical_rules."
+            ),
+            "prompt_template": (
+                "Atleta: {athlete_name}\n"
+                "Veredicto clínico: {safety_verdict}\n"
+                "PAR-Q: {medical_clearance}\n"
+                "Molestias activas: {active_limitations}\n"
+                "Plan candidato: {candidate_plan}\n"
+                "Reporta cualquier riesgo y confirma que el piso clínico se cumple al 100%."
+            ),
+        },
+        {
+            "key": "run_return_gate",
+            "name": "Especialista Retorno al Running",
+            "role_description": (
+                "Regula la progresión CACO → Easy Z2 → Tempo/Intervalos tras molestias de rodilla, "
+                "Aquiles, tibia o tobillo según tolerancia post-sesión."
+            ),
+            "trigger_action": AgentTriggerAction.ON_GENERATE_WEEKLY_PLAN,
+            "model_name": "gemini-2.5-flash",
+            "temperature": Decimal("0.20"),
+            "max_tokens": 900,
+            "allowed_tools": [
+                "read_user_profile",
+                "read_limitations",
+                "read_checkins",
+                "read_current_plan",
+            ],
+            "system_prompt": (
+                "Eres el especialista en retorno gradual al running de KallpaTrain. Evalúas si el atleta "
+                "debe mantenerse en fuerza protectora (carrera en pausa), iniciar CACO, trote Z2 suave "
+                "o progresar hacia intensidad moderada/alta sin provocar recaídas."
+            ),
+            "prompt_template": (
+                "Atleta: {athlete_name}\n"
+                "Estado de carrera: {run_clearance}\n"
+                "Etapa de retorno: {recovery_stage}\n"
+                "Check-ins recientes: {recent_checkins}\n"
+                "Define la dosis exacta de running segura para esta semana."
+            ),
+        },
+        {
+            "key": "strength_progression",
+            "name": "Coach de Progresión de Fuerza",
+            "role_description": (
+                "Analiza RPE post-sesión, dolor reportado y preferencia de intensidad para ajustar "
+                "niveles de progresión (progression_level) y volumen semanal."
+            ),
+            "trigger_action": AgentTriggerAction.ON_WORKOUT_COMPLETE,
+            "model_name": "gemini-2.5-flash",
+            "temperature": Decimal("0.25"),
+            "max_tokens": 900,
+            "allowed_tools": [
+                "read_current_plan",
+                "read_exercises_catalog",
+                "read_body_progress",
+            ],
+            "system_prompt": (
+                "Eres el coach de progresión de fuerza de KallpaTrain. Tras cada sesión completada, "
+                "evalúas si el atleta asimiló la carga (dolor <= 1 y RPE en rango) para subir nivel "
+                "de progresión o mantener/descargar si reportó fatiga excesiva."
+            ),
+            "prompt_template": (
+                "Atleta: {athlete_name}\n"
+                "Sesión completada: {session_title}\n"
+                "RPE atleta: {athlete_rpe} | Dolor: {athlete_pain_level}/10 | Preferencia: {athlete_next_intensity}\n"
+                "Recomienda el ajuste de carga/nivel para la próxima semana."
+            ),
+        },
+        {
+            "key": "weekly_reviewer",
+            "name": "Revisor Semanal de Adherencia y Mapa",
+            "role_description": (
+                "Revisa adherencia semanal L–D, balance del Mapa Muscular y señales de fatiga acumulada "
+                "para proponer ajustes o semanas de descarga."
+            ),
+            "trigger_action": AgentTriggerAction.MANUAL,
+            "model_name": "gemini-2.5-flash",
+            "temperature": Decimal("0.30"),
+            "max_tokens": 1100,
+            "allowed_tools": [
+                "read_user_profile",
+                "read_current_plan",
+                "read_body_progress",
+                "read_checkins",
+            ],
+            "system_prompt": (
+                "Eres el revisor semanal de KallpaTrain. Resumes logros de la semana, zonas musculares "
+                "sub-estimuladas o sobrecargadas, racha de check-ins y recomendaciones concretas para "
+                "la siguiente semana."
+            ),
+            "prompt_template": (
+                "Atleta: {athlete_name}\n"
+                "Cumplimiento semanal: {weekly_compliance}\n"
+                "Mapa muscular: {body_progress}\n"
+                "Check-ins: {recent_checkins}\n"
+                "Entrega un resumen accionable y claro."
+            ),
+        },
     ]
     existing_agents = set(db.scalars(select(AiAgent.key)).all())
     for ag in default_agents:

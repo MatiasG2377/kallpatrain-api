@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     media_root: str = "media"
     gemini_api_key: str | None = None
     ai_enable_fallback: bool = True
+    readiness_ai_explanation: bool = True
 
     @property
     def media_root_path(self) -> Path:

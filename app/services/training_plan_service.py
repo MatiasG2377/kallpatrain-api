@@ -153,6 +153,16 @@ def generate_initial_plan(
             )
 
     db.commit()
+    # Deja el plan alineado con el piso clínico vigente: cada sesión recibe su
+    # decisión de readiness desde el primer momento (no solo tras un check-in).
+    from app.services import readiness_service
+
+    readiness_service.reevaluate_for_user(
+        db,
+        user,
+        agent_key="clinical_safety_gate",
+        trigger_action="on_generate_weekly_plan",
+    )
     return _load_plan_with_sessions(db, plan.id)
 
 

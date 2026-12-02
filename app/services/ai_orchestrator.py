@@ -32,6 +32,12 @@ from app.schemas.training_plan import (
     MacroPhaseSchema,
 )
 from app.services import admin_service, evolution_service, profile_service
+from app.services.clinical_rules import (
+    EASY_RUN_SLUGS,
+    SafetyVerdict,
+    build_safety_verdict,
+    exercise_allowed,
+)
 
 logger = logging.getLogger("kallpatrain.ai")
 
@@ -62,7 +68,9 @@ class AthleteAiContext:
     evolution: AthleteEvolutionSummary
     safe_exercises: list[Exercise]
     all_exercises_by_id: dict[uuid.UUID, Exercise]
+    all_exercises_by_slug: dict[str, Exercise]
     allowed_by_slug: dict[str, Exercise]
+    safety: SafetyVerdict
     max_active_pain: int
     active_injury_ids: set[int]
     medical_clearance_required: bool
@@ -89,12 +97,18 @@ def filter_safe_exercises(
     *,
     summary: OnboardingSummary,
     all_exercises: list[Exercise],
+    verdict: SafetyVerdict | None = None,
 ) -> tuple[list[Exercise], dict[uuid.UUID, Exercise], int, set[int]]:
-    """Filtra determinísticamente ejercicios seguros según equipo, lesiones y dolor activo."""
+    """Filtra determinísticamente ejercicios seguros según equipo, lesión y dolor.
+
+    El veredicto clínico (``clinical_rules``) es el piso duro: una lesión activa
+    restringe impacto y carrera aunque el dolor reportado sea 0/10.
+    """
     by_id = {ex.id: ex for ex in all_exercises}
     active_limitations = [lim for lim in summary.limitations if lim.is_active]
     active_injury_ids = {lim.injury_tag_id for lim in active_limitations}
     max_active_pain = max((lim.current_pain_level for lim in active_limitations), default=0)
+    safety = verdict or build_safety_verdict(summary)
 
     user_equipment_ids = {eq.id for eq in summary.equipment}
     bodyweight_id = db.scalar(select(Equipment.id).where(Equipment.slug == "bodyweight"))
@@ -119,42 +133,33 @@ def filter_safe_exercises(
             return True
         return False
 
-    non_contraindicated = [
-        ex
-        for ex in all_exercises
-        if not ex.is_technical_variant
-        and not (set(ex.contraindicated_injury_ids or []) & active_injury_ids)
-        and _matches_equipment(ex)
-    ]
+    available = [ex for ex in all_exercises if _matches_equipment(ex)]
+    safe = [ex for ex in available if exercise_allowed(ex, safety)]
 
-    pain_guardrail = bool(summary.profile.medical_clearance_required) or max_active_pain > 0
-    pain_safe = [
-        ex
-        for ex in non_contraindicated
-        if ex.pain_threshold_max >= max_active_pain
-        and (not pain_guardrail or (ex.impact_level or "low") != "high")
-    ]
-
-    # Si el dolor es alto (>=4/10) y excluye todo el catálogo regular, conservar opciones de base seguras.
-    if not pain_safe:
-        pain_safe = [
+    # Red de seguridad: si el dolor o los topes dejan el catálogo vacío, conservamos
+    # únicamente opciones de bajo impacto y nunca reintroducimos contraindicados.
+    if not safe:
+        safe = [
             ex
-            for ex in non_contraindicated
-            if (ex.impact_level or "low") != "high"
+            for ex in available
+            if not ex.is_technical_variant
+            and not (set(ex.contraindicated_injury_ids or []) & active_injury_ids)
+            and (ex.impact_level or "low") == "low"
             and (
-                ex.category in (ExerciseCategory.RAMP, ExerciseCategory.REHAB)
+                ex.category in (ExerciseCategory.RAMP, ExerciseCategory.REHAB, ExerciseCategory.CORE)
                 or ex.rehabilitation
-                or ex.progression_level == 1
             )
         ]
-    if not pain_safe:
-        pain_safe = [
+    if not safe:
+        safe = [
             ex
-            for ex in all_exercises
-            if not (set(ex.contraindicated_injury_ids or []) & active_injury_ids)
+            for ex in available
+            if not ex.is_technical_variant
+            and not (set(ex.contraindicated_injury_ids or []) & active_injury_ids)
+            and (ex.impact_level or "low") != "high"
         ]
 
-    return pain_safe, by_id, max_active_pain, active_injury_ids
+    return safe, by_id, max_active_pain, active_injury_ids
 
 
 def build_athlete_ai_context(db: Session, user: User) -> AthleteAiContext:
@@ -162,14 +167,17 @@ def build_athlete_ai_context(db: Session, user: User) -> AthleteAiContext:
     summary = profile_service.get_onboarding_summary(db, user)
     evolution = evolution_service.get_athlete_evolution(db, user)
     all_exercises = admin_service.list_exercises(db, active_only=True)
+    safety = build_safety_verdict(summary)
     safe_exercises, by_id, max_pain, active_injuries = filter_safe_exercises(
         db,
         summary=summary,
         all_exercises=all_exercises,
+        verdict=safety,
     )
     allowed_by_slug = {ex.slug: ex for ex in safe_exercises}
+    all_by_slug = {ex.slug: ex for ex in all_exercises}
     medical_required = bool(summary.profile.medical_clearance_required)
-    pain_guardrail = medical_required or max_pain >= 3
+    pain_guardrail = medical_required or max_pain >= 3 or safety.run_clearance == "blocked"
 
     recent_sessions = list(
         db.scalars(
@@ -257,7 +265,9 @@ def build_athlete_ai_context(db: Session, user: User) -> AthleteAiContext:
         evolution=evolution,
         safe_exercises=safe_exercises,
         all_exercises_by_id=by_id,
+        all_exercises_by_slug=all_by_slug,
         allowed_by_slug=allowed_by_slug,
+        safety=safety,
         max_active_pain=max_pain,
         active_injury_ids=active_injuries,
         medical_clearance_required=medical_required,
@@ -346,16 +356,50 @@ def _render_prompts(agent: AiAgent | None, user: User, ctx: AthleteAiContext) ->
         ", ".join(f"{m.metric_type.value}: {m.value} {m.unit}" for m in ctx.summary.metrics[:6])
         or "Sin métricas iniciales"
     )
-    # Prioriza variedad equilibrada por grupo muscular para no saturar el prompt con 100+ variantes de pecho.
-    selected_prompt_ex: list[Exercise] = []
-    group_counts: dict[str, int] = {}
+    # Muestreo equilibrado: cupo por grupo muscular y, dentro de cada grupo,
+    # una variante por familia antes de repetir. Así familias pequeñas (p. ej.
+    # salto de cuerda) entran siempre al prompt aunque el grupo tenga muchas
+    # variantes de pecho o running.
+    grouped: dict[str, list[Exercise]] = {}
     for ex in ctx.safe_exercises:
         grp = ex.muscle_group or ex.category.value
-        if group_counts.get(grp, 0) < 8:
+        grouped.setdefault(grp, []).append(ex)
+
+    GROUP_CAP = 6
+    selected_prompt_ex: list[Exercise] = []
+    group_counts: dict[str, int] = {}
+    selected_ids: set[uuid.UUID] = set()
+    for grp, group_ex in grouped.items():
+        by_family: dict[str, list[Exercise]] = {}
+        for ex in group_ex:
+            by_family.setdefault(ex.family_slug or ex.slug, []).append(ex)
+        level = 0
+        while group_counts.get(grp, 0) < GROUP_CAP:
+            added = False
+            for family_ex in by_family.values():
+                if group_counts.get(grp, 0) >= GROUP_CAP:
+                    break
+                if level < len(family_ex):
+                    candidate = family_ex[level]
+                    selected_prompt_ex.append(candidate)
+                    selected_ids.add(candidate.id)
+                    group_counts[grp] = group_counts.get(grp, 0) + 1
+                    added = True
+            if not added:
+                break
+            level += 1
+
+    # Si sobran cupos (grupos pequeños), se rellena hasta 48 con variedad.
+    if len(selected_prompt_ex) < 48:
+        for ex in ctx.safe_exercises:
+            if len(selected_prompt_ex) >= 48:
+                break
+            grp = ex.muscle_group or ex.category.value
+            if ex.id in selected_ids or group_counts.get(grp, 0) >= 8:
+                continue
             selected_prompt_ex.append(ex)
+            selected_ids.add(ex.id)
             group_counts[grp] = group_counts.get(grp, 0) + 1
-        if len(selected_prompt_ex) >= 48:
-            break
 
     catalog_for_prompt = [
         {
@@ -418,6 +462,11 @@ def _render_prompts(agent: AiAgent | None, user: User, ctx: AthleteAiContext) ->
                 for lim in active_lims
             )
             or "Ninguna",
+            "impact_cap": ctx.safety.impact_cap,
+            "run_clearance": ctx.safety.run_clearance,
+            "run_hold_reason": ctx.safety.run_hold_reason,
+            "clinical_constraints": ctx.safety.summary_es(),
+            "rpe_ceiling": str(ctx.safety.max_rpe),
             "available_equipment": ", ".join(eq.name for eq in ctx.summary.equipment)
             or "Peso corporal",
             "exercises_catalog_count": str(len(ctx.safe_exercises)),
@@ -455,11 +504,15 @@ def _render_prompts(agent: AiAgent | None, user: User, ctx: AthleteAiContext) ->
         "- Devuelve solo JSON válido conforme al esquema solicitado.\n"
         "- Cada ejercicio debe usar exclusivamente uno de los exercise_slug permitidos.\n"
         "- Si hay alerta PAR-Q o dolor activo >= 3/10, mantén target_rpe <= 6 e incluye safety_banner.\n"
-        "- RETORNO PROGRESIVO: Si el atleta está en recuperación/lesión, NUNCA prescribas 10 km ni ritmos altos de golpe; empieza paso a paso (CACO -> 1 km -> 2 km -> 3 km) según tolerancia de dolor."
+        "- RETORNO PROGRESIVO: Si el atleta está en recuperación/lesión, NUNCA prescribas 10 km ni ritmos altos de golpe; empieza paso a paso (CACO -> 1 km -> 2 km -> 3 km) según tolerancia de dolor.\n"
+        "- AUTONOMÍA SEGURA: puedes prescribir MENOS sesiones, menos volumen o RPE más bajo de lo que pide el atleta cuando la seguridad lo justifique; nunca más que el veredicto clínico.\n"
+        "- Si run_clearance=blocked, PROHIBIDO incluir cualquier ejercicio de categoría running: propone movilidad, rehab o fuerza protectora y explica la pausa en safety_banner.\n"
+        "- Si run_clearance=easy_only, solo se permite rodaje fácil Z2 o caminata-carrera; sin intervalos, cuestas ni series."
     )
     rendered_user = (
         user_tpl.format_map(variables)
         + f"\n\nSeguimiento de retorno / recuperación: {ctx.recovery_guidance}\n"
+        + f"Veredicto clínico determinista (no negociable): {ctx.safety.summary_es()}\n"
         + f"Carreras objetivo: {races_text}\nMétricas base: {metrics_text}\n"
         + f"Catálogo seguro permitido (USA SOLO ESTOS exercise_slug):\n{json.dumps(catalog_for_prompt, ensure_ascii=False)}"
     )
@@ -474,8 +527,7 @@ def _substitute_or_validate_exercise(
         return ctx.allowed_by_slug[slug]
 
     # Si pidió una variante bloqueada de la misma familia, intenta bajar por regression_exercise_id.
-    by_slug_all = {ex.slug: ex for ex in ctx.all_exercises_by_id.values()}
-    candidate = by_slug_all.get(slug)
+    candidate = ctx.all_exercises_by_slug.get(slug)
     visited: set[uuid.UUID] = set()
     while candidate is not None and candidate.id not in visited:
         visited.add(candidate.id)
@@ -506,31 +558,61 @@ def _pick_default_exercise_for_type(
     return ctx.safe_exercises[0] if ctx.safe_exercises else None
 
 
+def _run_hold_substitute(ctx: AthleteAiContext) -> Exercise | None:
+    """Alternativa sin carrera para cuando el veredicto clínico bloquea correr."""
+    for category in (ExerciseCategory.RAMP, ExerciseCategory.REHAB, ExerciseCategory.CORE):
+        for ex in ctx.safe_exercises:
+            if ex.category == category and (ex.impact_level or "low") == "low":
+                return ex
+    return ctx.safe_exercises[0] if ctx.safe_exercises else None
+
+
+def _easy_run_substitute(ctx: AthleteAiContext) -> Exercise | None:
+    for slug in EASY_RUN_SLUGS:
+        ex = ctx.allowed_by_slug.get(slug)
+        if ex is not None:
+            return ex
+    return None
+
+
 def _enforce_guardrails(
     payload: GeneratedPlanPayload,
     ctx: AthleteAiContext,
 ) -> tuple[GeneratedPlanPayload, PlanStatus]:
-    """Valida ejercicios contra catálogo seguro y aplica límites PAR-Q / dolor."""
-    max_rpe = 6 if ctx.pain_guardrail_active else 9
-    safety_banner = payload.safety_banner
+    """Valida ejercicios y aplica el veredicto clínico determinista (piso duro)."""
+    max_rpe = ctx.safety.max_rpe
     plan_status = PlanStatus.ACTIVE
 
+    # El banner clínico se compone aquí y no se delega al modelo: el LLM puede
+    # redactar contexto, pero el aviso de seguridad debe existir siempre.
+    banner_parts: list[str] = []
     if ctx.medical_clearance_required:
         plan_status = PlanStatus.NEEDS_CLEARANCE
-        safety_banner = (
-            safety_banner
-            or "Aviso PAR-Q activo: mantén la intensidad en RPE ≤ 6/10 y obtén autorización médica antes de progresar cargas o ritmos."
+        banner_parts.append(
+            "Aviso PAR-Q activo: mantén la intensidad en RPE ≤ 6/10 y obtén autorización médica antes de progresar cargas o ritmos."
         )
-    elif ctx.max_active_pain >= 3:
-        safety_banner = (
-            safety_banner
-            or f"Control de dolor activo ({ctx.max_active_pain}/10): sesiones limitadas a RPE ≤ 6/10 y progresiones conservadoras."
+    if ctx.safety.run_clearance == "blocked":
+        banner_parts.append(
+            f"Carrera en pausa por {ctx.safety.run_hold_reason}: priorizamos movilidad y fuerza protectora hasta que el dolor post-sesión y a las 24 h se mantenga ≤ 2/10."
         )
-    elif ctx.recovery_return_mode:
-        safety_banner = (
-            safety_banner
-            or "Protocolo de retorno gradual activo: avanza paso a paso (CACO → 1-2 km Z2) solo si el dolor post-sesión y a las 24 h se mantiene ≤ 2/10."
+    elif ctx.safety.easy_run_only:
+        banner_parts.append(
+            f"Carrera limitada a trote suave Z2 por {ctx.safety.run_hold_reason}: sin intervalos, cuestas ni series hasta que el dolor ceda."
         )
+    elif not ctx.safety.running_allowed:
+        banner_parts.append(
+            f"Carrera en pausa por {ctx.safety.run_hold_reason}: el tope de impacto actual no permite correr; priorizamos movilidad y fuerza protectora."
+        )
+    if ctx.max_active_pain >= 3:
+        banner_parts.append(
+            f"Control de dolor activo ({ctx.max_active_pain}/10): sesiones limitadas a RPE ≤ 6/10 y progresiones conservadoras."
+        )
+    if ctx.recovery_return_mode and ctx.safety.running_allowed:
+        banner_parts.append(
+            "Protocolo de retorno gradual activo: avanza paso a paso (CACO → 1-2 km Z2) solo si el dolor post-sesión y a las 24 h se mantiene ≤ 2/10."
+        )
+
+    safety_banner = " ".join(banner_parts) or payload.safety_banner
 
     restricted_return_slugs = {
         "intervalos-ritmo-run",
@@ -546,10 +628,47 @@ def _enforce_guardrails(
         valid_items: list[GeneratedSessionItemPayload] = []
         for item in session.items:
             resolved = _substitute_or_validate_exercise(item.exercise_slug, ctx)
+            requested = ctx.all_exercises_by_slug.get(item.exercise_slug)
+            prescription = item.prescription
+            guardrail_note = item.safety_guardrail
+
+            if resolved is None and requested is not None:
+                replacement: Exercise | None = None
+                if requested.category == ExerciseCategory.RUNNING:
+                    if ctx.safety.run_clearance == "easy_only":
+                        replacement = _easy_run_substitute(ctx)
+                        if replacement is not None:
+                            prescription = "20 min trote muy suave Z2 (sin intervalos ni cuestas)"
+                            guardrail_note = "Carrera limitada a trote suave por molestia activa."
+                    else:
+                        replacement = _run_hold_substitute(ctx)
+                        if replacement is not None:
+                            prescription = "Movilidad + fuerza protectora (carrera en pausa)"
+                            guardrail_note = (
+                                f"Carrera en pausa por {ctx.safety.run_hold_reason}; no forzamos impacto."
+                            )
+                resolved = replacement
+
             if resolved is None:
                 continue
-            prescription = item.prescription
-            guardrail_note = item.safety_guardrail or resolved.safety_notes
+
+            if (
+                resolved.category == ExerciseCategory.RUNNING
+                and not ctx.safety.allows_run_slug(resolved.slug)
+            ):
+                replacement = (
+                    _easy_run_substitute(ctx)
+                    if ctx.safety.run_clearance == "easy_only"
+                    else _run_hold_substitute(ctx)
+                )
+                if replacement is not None:
+                    resolved = replacement
+                    prescription = "Movilidad + trabajo protector (carrera en pausa)"
+                    guardrail_note = (
+                        f"Carrera en pausa por {ctx.safety.run_hold_reason}; sustituida por trabajo protector."
+                    )
+
+            guardrail_note = guardrail_note or resolved.safety_notes
 
             if ctx.recovery_return_mode and ctx.recovery_stage in (
                 "caco_intro",
@@ -608,7 +727,11 @@ def _enforce_guardrails(
                         prescription=(
                             "20 min ritmo suave Z2"
                             if fallback_ex.category == ExerciseCategory.RUNNING
-                            else "3 x 10-12 reps controladas"
+                            else (
+                                "Movilidad y trabajo protector (carrera en pausa)"
+                                if ctx.safety.run_clearance == "blocked"
+                                else "3 x 10-12 reps controladas"
+                            )
                         ),
                         rest_seconds=60,
                         coach_note=fallback_ex.cues,
@@ -616,11 +739,22 @@ def _enforce_guardrails(
                     )
                 )
 
+        def _is_running_item(slug: str) -> bool:
+            exercise = ctx.all_exercises_by_slug.get(slug)
+            return exercise is not None and exercise.category == ExerciseCategory.RUNNING
+
+        has_running_item = any(_is_running_item(i.exercise_slug) for i in valid_items)
+        effective_type = session.session_type
+        title = session.title
+        if session.session_type == SessionType.RUNNING and not has_running_item:
+            effective_type = SessionType.RECOVERY
+            title = f"{session.title} · carrera en pausa"[:140]
+
         cleaned_sessions.append(
             GeneratedSessionPayload(
                 weekday=session.weekday,
-                session_type=session.session_type,
-                title=session.title,
+                session_type=effective_type,
+                title=title,
                 objective=session.objective,
                 estimated_minutes=session.estimated_minutes,
                 target_rpe=min(session.target_rpe, max_rpe),
@@ -764,6 +898,9 @@ def _build_deterministic_fallback_plan(
     caco_ex = next((e for e in run_ex if "correr-caminar" in e.slug), None)
     intervals_ex = next((e for e in run_ex if "intervalos" in e.slug), None)
     easy_run_ex = next((e for e in run_ex if "rodaje-facil" in e.slug), None)
+    jump_rope_ex = [e for e in ctx.safe_exercises if (e.family_slug or "") == "jump-rope"]
+    jump_rope_cap = 2 if intensity_pref == "challenging" else 1
+    jump_rope_sessions = 0
 
     all_days = [d for d in WEEKDAY_ORDER if d in set(strength_days) | set(running_days)]
     sessions: list[GeneratedSessionPayload] = []
@@ -812,6 +949,13 @@ def _build_deterministic_fallback_plan(
             or custom_run not in ("auto", "none")
             or (custom_run == "auto" and day_focus in ("run_easy", "run_long", "hybrid"))
         )
+
+        # El veredicto clínico manda: si la carrera está en pausa, el día se
+        # convierte en fuerza/rehabilitación protectora en lugar de eliminar la sesión.
+        run_blocked_day = bool(is_run and not ctx.safety.running_allowed)
+        if run_blocked_day:
+            is_run = False
+            is_strength = True
 
         items: list[GeneratedSessionItemPayload] = []
         added_slugs: set[str] = set()
@@ -910,6 +1054,8 @@ def _build_deterministic_fallback_plan(
         )
         if ctx.recovery_return_mode and ctx.recovery_stage == "caco_intro" and custom_run == "auto":
             effective_run_type = "caco"
+        if is_run and ctx.safety.easy_run_only:
+            effective_run_type = "easy_run"
         run_minutes = _bounded_minutes(
             18
             if ctx.recovery_return_mode and ctx.recovery_stage == "caco_intro"
@@ -966,6 +1112,29 @@ def _build_deterministic_fallback_plan(
             elif rehab_ex:
                 _append_item(rehab_ex[0], SessionBlockType.REHAB, 3, "12 reps controladas", 45)
 
+        # Conditioning con cuerda como bloque corto en días de fuerza, solo si
+        # el atleta tiene el equipo y el veredicto clínico permite ese impacto.
+        if (
+            jump_rope_ex
+            and jump_rope_sessions < jump_rope_cap
+            and is_strength
+            and not is_run
+            and not ctx.pain_guardrail_active
+            and ctx.safety.running_allowed
+            and intensity_pref != "conservative"
+        ):
+            jr_index = min(idx, len(jump_rope_ex) - 1)
+            jr_ex = jump_rope_ex[jr_index]
+            _append_item(
+                jr_ex,
+                SessionBlockType.CARDIO,
+                3,
+                "3 x 40-60 s continuos con 30 s de descanso",
+                30,
+                coach_note_override=jr_ex.cues,
+            )
+            jump_rope_sessions += 1
+
         if injury_stretches:
             cooldown_ex = injury_stretches[idx % len(injury_stretches)]
         else:
@@ -993,7 +1162,14 @@ def _build_deterministic_fallback_plan(
         cooldown_block = SessionBlockType.REHAB if injury_stretches else SessionBlockType.ACCESSORY
         _append_item(cooldown_ex, cooldown_block, 2, "30 s suave por lado", 15)
 
-        if custom_groups or custom_run not in ("auto", "none"):
+        if run_blocked_day:
+            base_label = (
+                " + ".join(muscle_group_labels.get(g, g) for g in custom_groups)
+                if custom_groups
+                else "Fuerza Protectora"
+            )
+            s_title = f"{WEEKDAY_LABELS_ES[day]} · {base_label} (carrera en pausa)"
+        elif custom_groups or custom_run not in ("auto", "none"):
             title_parts: list[str] = [
                 muscle_group_labels.get(g, g) for g in custom_groups
             ]
@@ -1025,7 +1201,11 @@ def _build_deterministic_fallback_plan(
                 if ctx.pain_guardrail_active and not strength_ex
                 else SessionType.STRENGTH
             )
-            s_obj = "Construir fuerza específica según tus grupos musculares y progresión incremental."
+            s_obj = (
+                "Sesión protectora sin carrera: movilidad, estabilidad y fuerza de bajo impacto mientras la molestia cede."
+                if run_blocked_day
+                else "Construir fuerza específica según tus grupos musculares y progresión incremental."
+            )
             rpe = target_rpe_strength
             est_mins = _bounded_minutes(50 if intensity_pref == "challenging" else 45)
         else:
@@ -1080,15 +1260,7 @@ def _build_deterministic_fallback_plan(
             f"{exig_label} ({len(all_days)} sesiones/semana, {dur_desc}) y progresión incremental."
             f"{lim_snippet}{custom_note_snippet}{notes_snippet}"
         ),
-        safety_banner=(
-            "Atención PAR-Q: se detectó una respuesta preventiva. Entrena en RPE ≤ 6/10 hasta validar autorización médica."
-            if ctx.medical_clearance_required
-            else (
-                "Protocolo de retorno gradual activo: avanzamos paso a paso (CACO → 1-2 km → 3-5 km) según tu dolor reportado tras cada sesión."
-                if ctx.recovery_return_mode
-                else None
-            )
-        ),
+        safety_banner=None,
         macro_phases=(
             [
                 MacroPhaseSchema(

@@ -105,6 +105,16 @@ def create_user_limitation(
     )
     db.add(limitation)
     db.commit()
+    # Un cambio de molestia debe re-evaluar el plan vigente (P0 de seguridad):
+    # el dolor actual no puede quedar desincronizado de las sesiones ofrecidas.
+    from app.services import readiness_service
+
+    readiness_service.reevaluate_for_user(
+        db,
+        user,
+        agent_key="clinical_safety_gate",
+        trigger_action="on_pain_report",
+    )
     return db.scalar(
         select(UserLimitation)
         .options(joinedload(UserLimitation.injury_tag))
@@ -147,6 +157,15 @@ def update_user_limitation(
     db.add(limitation)
     db.commit()
     db.refresh(limitation)
+    from app.services import readiness_service
+
+    readiness_service.reevaluate_for_user(
+        db,
+        user,
+        agent_key="clinical_safety_gate",
+        trigger_action="on_pain_report",
+    )
+    db.refresh(limitation)
     return limitation
 
 
@@ -167,3 +186,11 @@ def delete_user_limitation(
 
     db.delete(limitation)
     db.commit()
+    from app.services import readiness_service
+
+    readiness_service.reevaluate_for_user(
+        db,
+        user,
+        agent_key="clinical_safety_gate",
+        trigger_action="on_pain_report",
+    )

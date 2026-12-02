@@ -56,8 +56,8 @@ def test_seed_dev_data_is_idempotent_and_populates_evolution(
         (ex.description or "").strip() and not (ex.description or "").startswith("Controla escápulas y alinea codos")
         for ex in all_ex
     )
-    assert len(all_ex) == 306
-    assert len(exercises_with_media) == 306
+    assert len(all_ex) == 310
+    assert len(exercises_with_media) == 310
     assert all(ex.sport_tags for ex in all_ex)
     assert all(ex.family_slug for ex in all_ex)
     assert any("sports_general" in (ex.library_categories or []) for ex in all_ex)
@@ -158,6 +158,10 @@ def test_seed_dev_data_is_idempotent_and_populates_evolution(
         "banded-hip-distraction",
         "jefferson-curl-light",
         "beast-to-crab-flow",
+        "jump-rope-basic-bounce",
+        "jump-rope-boxer-step",
+        "jump-rope-high-knees",
+        "jump-rope-double-unders",
     }.issubset(media_slugs)
 
     login_res = client.post(
@@ -185,6 +189,18 @@ def test_seed_dev_data_is_idempotent_and_populates_evolution(
     assert evo["profile"]["onboarding_completed"] is True
     assert evo["profile"]["terms_accepted_at"] is not None
     assert evo["profile"]["strength_weekdays"] == ["mon", "wed", "fri", "sat"]
+
+    from app.models.ai_agent import AiAgent
+
+    agent_keys = {a.key for a in db_session.query(AiAgent).all()}
+    assert {
+        "onboarding_plan_architect",
+        "readiness_triage",
+        "clinical_safety_gate",
+        "run_return_gate",
+        "strength_progression",
+        "weekly_reviewer",
+    }.issubset(agent_keys)
     assert evo["weekly_total_sessions"] == 7
     assert len(evo["limitations"]) == 2
     assert len(evo["metric_series"]) == 5

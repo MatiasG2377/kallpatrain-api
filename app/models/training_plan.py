@@ -6,6 +6,7 @@ from sqlalchemy import JSON, Boolean, DateTime, Enum, ForeignKey, Integer, Strin
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
+from app.models.readiness import ReadinessDecision
 from app.models.user_profile import _enum_values
 
 
@@ -21,6 +22,7 @@ class SessionType(str, enum.Enum):
     REHAB = "rehab"
     RECOVERY = "recovery"
     HYBRID = "hybrid"
+    REST = "rest"
 
 
 class SessionStatus(str, enum.Enum):
@@ -124,6 +126,26 @@ class TrainingSession(Base):
     )
     athlete_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     muscle_progress_applied: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    readiness_decision: Mapped[ReadinessDecision | None] = mapped_column(
+        Enum(ReadinessDecision, name="readiness_decision", values_callable=_enum_values),
+        nullable=True,
+    )
+    readiness_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    @property
+    def readiness_blocked(self) -> bool:
+        """True si la decisión vigente impide iniciar esta sesión tal cual."""
+        if self.readiness_decision is None:
+            return False
+        if self.readiness_decision in (
+            ReadinessDecision.HOLD_ALL,
+            ReadinessDecision.SEEK_MEDICAL,
+        ):
+            return True
+        return (
+            self.readiness_decision == ReadinessDecision.HOLD_RUNNING
+            and self.session_type in (SessionType.RUNNING, SessionType.HYBRID)
+        )
 
     plan: Mapped[TrainingPlan] = relationship(back_populates="sessions")
     items: Mapped[list["TrainingSessionItem"]] = relationship(

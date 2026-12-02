@@ -25,6 +25,18 @@ class AiExecutionLog(Base):
     agent_key: Mapped[str] = mapped_column(String(64), nullable=False)
     agent_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     trigger_action: Mapped[str] = mapped_column(String(48), nullable=False)
+    plan_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("training_plans.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    session_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("training_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    decision_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("plan_decisions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     model_name: Mapped[str] = mapped_column(String(80), nullable=False)
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False)

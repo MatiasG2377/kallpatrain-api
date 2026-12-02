@@ -14,6 +14,12 @@ from app.models.exercise import (
 from app.models.limitation import InjuryTag, LimitationSeverity, UserLimitation
 from app.models.muscle_progress import MuscleProgress
 from app.models.race_event import RacePriority, UserRaceEvent
+from app.models.readiness import (
+    AthleteCheckin,
+    CheckinSource,
+    PlanDecision,
+    ReadinessDecision,
+)
 from app.models.training_plan import (
     NextIntensityPreference,
     PlanStatus,
@@ -45,8 +51,10 @@ __all__ = [
     "AgentTriggerAction",
     "AiAgent",
     "AiExecutionLog",
+    "AthleteCheckin",
     "AthleteMetric",
     "BiologicalSex",
+    "CheckinSource",
     "CoachingTone",
     "Equipment",
     "EquipmentCategory",
@@ -64,10 +72,12 @@ __all__ = [
     "NextIntensityPreference",
     "NutritionFocus",
     "OccupationActivityLevel",
+    "PlanDecision",
     "PlanStatus",
     "PreferredTrainingWindow",
     "RaceDistance",
     "RacePriority",
+    "ReadinessDecision",
     "SessionBlockType",
     "SessionStatus",
     "SessionType",
