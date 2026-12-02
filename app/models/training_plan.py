@@ -1,8 +1,9 @@
 import enum
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import JSON, Boolean, DateTime, Enum, ForeignKey, Integer, String, Text, func
+from sqlalchemy import JSON, Boolean, DateTime, Enum, ForeignKey, Integer, Numeric, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
@@ -184,3 +185,38 @@ class TrainingSessionItem(Base):
 
     session: Mapped[TrainingSession] = relationship(back_populates="items")
     exercise = relationship("Exercise")
+    set_logs: Mapped[list["WorkoutSetLog"]] = relationship(
+        back_populates="session_item",
+        cascade="all, delete-orphan",
+        order_by="WorkoutSetLog.set_number",
+    )
+
+
+class WorkoutSetLog(Base):
+    """Registro real de carga/repeticiones/duración por serie completada."""
+
+    __tablename__ = "workout_set_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    session_item_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("training_session_items.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    set_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    reps_completed: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(6, 2), nullable=True)
+    duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    notes: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    session_item: Mapped[TrainingSessionItem] = relationship(back_populates="set_logs")

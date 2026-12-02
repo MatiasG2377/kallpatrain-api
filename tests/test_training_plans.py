@@ -550,6 +550,64 @@ def test_generated_plan_includes_injury_targeted_cooldown_stretches(
     }
 
 
+def test_session_feedback_persists_set_logs_and_advances_next_week(
+    client, db_session: Session, monkeypatch
+):
+    seed_dev_data(db_session)
+    monkeypatch.setattr(get_settings(), "gemini_api_key", None)
+
+    _, headers = register_and_login(client, email="week2@kallpatrain.com")
+    _complete_onboarding(client, headers, equipment_slugs=["bodyweight", "dumbbells"])
+
+    plan_res = client.post("/users/me/plan/generate", headers=headers)
+    assert plan_res.status_code == 201, plan_res.text
+    plan_v1 = plan_res.json()
+    mon = next(s for s in plan_v1["sessions"] if s["weekday"] == "mon")
+    main_item = next(
+        (i for i in mon["items"] if i["block_type"] == "main"),
+        mon["items"][0],
+    )
+
+    fb_res = client.post(
+        f"/users/me/plan/sessions/{mon['id']}/feedback",
+        headers=headers,
+        json={
+            "status": "completed",
+            "athlete_rpe": 6,
+            "athlete_pain_level": 0,
+            "athlete_next_intensity": "increase",
+            "set_logs": [
+                {
+                    "session_item_id": main_item["id"],
+                    "set_number": 1,
+                    "reps_completed": 12,
+                    "weight_kg": 15.0,
+                    "notes": "Fluido",
+                },
+                {
+                    "session_item_id": main_item["id"],
+                    "set_number": 2,
+                    "reps_completed": 10,
+                    "weight_kg": 15.0,
+                },
+            ],
+        },
+    )
+    assert fb_res.status_code == 200, fb_res.text
+    updated_item = next(i for i in fb_res.json()["items"] if i["id"] == main_item["id"])
+    assert len(updated_item["set_logs"]) == 2
+    assert updated_item["set_logs"][0]["weight_kg"] == 15.0
+    assert updated_item["set_logs"][0]["reps_completed"] == 12
+
+    next_res = client.post("/users/me/plan/next-week", headers=headers)
+    assert next_res.status_code == 201, next_res.text
+    plan_v2 = next_res.json()
+    assert plan_v2["version"] == plan_v1["version"] + 1
+    assert "Semana 2" in plan_v2["title"]
+    assert all(s["week_number"] == 2 for s in plan_v2["sessions"])
+    assert plan_v2["source_agent_key"] == "strength_progression"
+
+
 
 
 

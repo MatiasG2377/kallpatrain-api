@@ -117,6 +117,30 @@ class BodyProgressSummaryPublic(BaseModel):
     zones: list[BodyMuscleZonePublic]
 
 
+class WorkoutSetLogCreate(BaseModel):
+    """Registro por serie enviada al completar una sesión."""
+
+    session_item_id: uuid.UUID
+    set_number: int = Field(ge=1, le=30)
+    reps_completed: int | None = Field(default=None, ge=0, le=500)
+    weight_kg: float | None = Field(default=None, ge=0, le=1000)
+    duration_seconds: int | None = Field(default=None, ge=0, le=7200)
+    notes: str | None = Field(default=None, max_length=200)
+
+
+class WorkoutSetLogPublic(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    session_item_id: uuid.UUID
+    set_number: int
+    reps_completed: int | None
+    weight_kg: float | None
+    duration_seconds: int | None
+    notes: str | None
+    created_at: datetime
+
+
 class TrainingSessionItemPublic(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -130,6 +154,7 @@ class TrainingSessionItemPublic(BaseModel):
     coach_note: str | None
     safety_guardrail: str | None
     exercise: PlanExerciseRef | None
+    set_logs: list[WorkoutSetLogPublic] = []
 
 
 class TrainingSessionPublic(BaseModel):
@@ -185,6 +210,7 @@ class SessionFeedbackCreate(BaseModel):
     athlete_pain_level: int | None = Field(default=None, ge=0, le=10)
     athlete_next_intensity: NextIntensityPreference | None = None
     athlete_notes: str | None = Field(default=None, max_length=1000)
+    set_logs: list[WorkoutSetLogCreate] = Field(default_factory=list, max_length=100)
 
     @field_validator("status")
     @classmethod

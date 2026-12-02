@@ -37,6 +37,23 @@ def generate_initial_plan(
         ) from exc
 
 
+@router.post("/next-week", response_model=TrainingPlanPublic, status_code=status.HTTP_201_CREATED)
+def advance_next_week(
+    db: SessionDep,
+    current_user: CurrentUser,
+) -> TrainingPlanPublic:
+    """Genera la siguiente semana (Semana N+1) ajustando volumen/RPE según el feedback previo."""
+    try:
+        return training_plan_service.advance_to_next_week(db, current_user)
+    except PlanNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except AiGenerationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+
 @router.get("/current", response_model=TrainingPlanPublic)
 def read_current_plan(
     db: SessionDep,

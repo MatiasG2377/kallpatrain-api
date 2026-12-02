@@ -29,6 +29,7 @@ from app.models.training_plan import (
     TrainingPlan,
     TrainingSession,
     TrainingSessionItem,
+    WorkoutSetLog,
 )
 from app.models.upcoming_race import UpcomingRace
 from app.models.user import User, UserRole
