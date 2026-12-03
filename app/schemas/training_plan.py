@@ -224,3 +224,9 @@ class GeneratePlanRequest(BaseModel):
     """Opciones explícitas al solicitar generación de plan inicial."""
 
     force_regenerate: bool = True
+
+
+class SubstituteExerciseRequest(BaseModel):
+    """Solicitud para sustituir un ejercicio de una sesión por otra alternativa segura."""
+
+    exercise_id: uuid.UUID

@@ -32,6 +32,14 @@ class SessionNotFoundError(Exception):
     pass
 
 
+class SessionItemNotFoundError(Exception):
+    pass
+
+
+class UnsafeExerciseError(Exception):
+    pass
+
+
 def _load_plan_with_sessions(db: Session, plan_id: uuid.UUID) -> TrainingPlan:
     stmt = (
         select(TrainingPlan)
@@ -371,3 +379,93 @@ def advance_to_next_week(db: Session, user: User) -> TrainingPlan:
         trigger_action="on_workout_complete",
     )
     return _load_plan_with_sessions(db, plan.id)
+
+
+def _load_owned_item(
+    db: Session,
+    user: User,
+    item_id: uuid.UUID,
+) -> TrainingSessionItem:
+    stmt = (
+        select(TrainingSessionItem)
+        .join(TrainingSession, TrainingSession.id == TrainingSessionItem.session_id)
+        .join(TrainingPlan, TrainingPlan.id == TrainingSession.plan_id)
+        .where(
+            TrainingSessionItem.id == item_id,
+            TrainingPlan.user_id == user.id,
+        )
+        .options(
+            selectinload(TrainingSessionItem.exercise),
+            selectinload(TrainingSessionItem.set_logs),
+        )
+    )
+    item = db.scalar(stmt)
+    if item is None:
+        raise SessionItemNotFoundError("No encontramos ese ejercicio en tu plan.")
+    return item
+
+
+def get_item_alternatives(
+    db: Session,
+    user: User,
+    item_id: uuid.UUID,
+    *,
+    limit: int = 8,
+) -> list[Exercise]:
+    """Devuelve alternativas seguras del catálogo compatibles con equipo, lesiones y patrón."""
+    item = _load_owned_item(db, user, item_id)
+    current = item.exercise
+
+    from app.services import admin_service, profile_service
+    from app.services.clinical_rules import build_safety_verdict
+
+    summary = profile_service.get_onboarding_summary(db, user)
+    safety = build_safety_verdict(summary)
+    all_exercises = admin_service.list_exercises(db, active_only=True)
+    safe_pool, _, _, _ = ai_orchestrator.filter_safe_exercises(
+        db,
+        summary=summary,
+        all_exercises=all_exercises,
+        verdict=safety,
+    )
+
+    def _score(ex: Exercise) -> tuple[int, int, str]:
+        if current is None:
+            return (2, ex.progression_level, ex.name)
+        same_family = 0 if (ex.family_slug and ex.family_slug == current.family_slug) else 1
+        same_muscle = 0 if (ex.muscle_group and ex.muscle_group == current.muscle_group) else 1
+        same_pattern = 0 if ex.movement_pattern == current.movement_pattern else 1
+        return (same_family * 4 + same_muscle * 2 + same_pattern, ex.progression_level, ex.name)
+
+    candidates = [ex for ex in safe_pool if current is None or ex.id != current.id]
+    candidates.sort(key=_score)
+    return candidates[:limit]
+
+
+def substitute_session_item(
+    db: Session,
+    user: User,
+    item_id: uuid.UUID,
+    exercise_id: uuid.UUID,
+) -> TrainingSessionItem:
+    """Reemplaza el ejercicio de un ítem del plan validando seguridad clínica."""
+    item = _load_owned_item(db, user, item_id)
+    target = db.scalar(
+        select(Exercise).where(Exercise.id == exercise_id, Exercise.is_active.is_(True))
+    )
+    if target is None:
+        raise UnsafeExerciseError("El ejercicio seleccionado no existe o está inactivo.")
+
+    from app.services import profile_service
+    from app.services.clinical_rules import build_safety_verdict, evaluate_exercise
+
+    summary = profile_service.get_onboarding_summary(db, user)
+    safety = build_safety_verdict(summary)
+    allowed, reason = evaluate_exercise(target, safety)
+    if not allowed:
+        raise UnsafeExerciseError(reason or "Este ejercicio no es seguro para tu estado actual.")
+
+    item.exercise_id = target.id
+    db.add(item)
+    db.commit()
+    return _load_owned_item(db, user, item_id)

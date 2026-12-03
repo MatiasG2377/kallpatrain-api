@@ -200,6 +200,7 @@ def test_seed_dev_data_is_idempotent_and_populates_evolution(
         "run_return_gate",
         "strength_progression",
         "weekly_reviewer",
+        "coach_chat",
     }.issubset(agent_keys)
     assert evo["weekly_total_sessions"] == 7
     assert len(evo["limitations"]) == 2

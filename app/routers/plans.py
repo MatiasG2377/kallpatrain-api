@@ -5,13 +5,21 @@ from fastapi import APIRouter, HTTPException, status
 from app.dependencies import CurrentUser, SessionDep
 from app.schemas.training_plan import (
     GeneratePlanRequest,
+    PlanExerciseRef,
     SessionFeedbackCreate,
+    SubstituteExerciseRequest,
     TrainingPlanPublic,
+    TrainingSessionItemPublic,
     TrainingSessionPublic,
 )
 from app.services import training_plan_service
 from app.services.ai_orchestrator import AiGenerationError
-from app.services.training_plan_service import PlanNotFoundError, SessionNotFoundError
+from app.services.training_plan_service import (
+    PlanNotFoundError,
+    SessionItemNotFoundError,
+    SessionNotFoundError,
+    UnsafeExerciseError,
+)
 
 router = APIRouter(prefix="/users/me/plan", tags=["training plans & ai"])
 
@@ -83,3 +91,37 @@ def submit_session_feedback(
         )
     except SessionNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get("/items/{item_id}/alternatives", response_model=list[PlanExerciseRef])
+def list_item_alternatives(
+    item_id: uuid.UUID,
+    db: SessionDep,
+    current_user: CurrentUser,
+) -> list[PlanExerciseRef]:
+    """Lista alternativas seguras para sustituir un ejercicio de una sesión."""
+    try:
+        return training_plan_service.get_item_alternatives(db, current_user, item_id)
+    except SessionItemNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post("/items/{item_id}/substitute", response_model=TrainingSessionItemPublic)
+def substitute_item_exercise(
+    item_id: uuid.UUID,
+    payload: SubstituteExerciseRequest,
+    db: SessionDep,
+    current_user: CurrentUser,
+) -> TrainingSessionItemPublic:
+    """Sustituye el ejercicio de un ítem de la sesión tras validar seguridad clínica."""
+    try:
+        return training_plan_service.substitute_session_item(
+            db,
+            current_user,
+            item_id,
+            payload.exercise_id,
+        )
+    except SessionItemNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except UnsafeExerciseError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc

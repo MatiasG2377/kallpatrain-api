@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, status
 
-from app.dependencies import SessionDep
+from app.core.security import create_access_token
+from app.dependencies import CurrentUser, SessionDep
 from app.schemas.auth import LoginRequest, TokenResponse
 from app.schemas.user import UserCreate, UserPublic
 from app.services import auth_service
@@ -35,3 +36,9 @@ def login(payload: LoginRequest, db: SessionDep) -> TokenResponse:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
     return TokenResponse(access_token=token)
+
+
+@router.post("/refresh", response_model=TokenResponse)
+def refresh_access_token(current_user: CurrentUser) -> TokenResponse:
+    """Emite un nuevo JWT para mantener activa la sesión del atleta autenticado."""
+    return TokenResponse(access_token=create_access_token(subject=str(current_user.id)))

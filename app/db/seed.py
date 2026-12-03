@@ -1154,6 +1154,37 @@ def _seed_exercises_races_and_agents(db: Session) -> None:
                 "Entrega un resumen accionable y claro."
             ),
         },
+        {
+            "key": "coach_chat",
+            "name": "Coach Conversacional IA",
+            "role_description": (
+                "Responde preguntas en vivo del atleta sobre sustitución de ejercicios, "
+                "molestias, fatiga y ajustes del plan respetando el piso clínico."
+            ),
+            "trigger_action": AgentTriggerAction.ON_CHAT_COACH,
+            "model_name": "gemini-2.5-flash",
+            "temperature": Decimal("0.25"),
+            "max_tokens": 900,
+            "allowed_tools": [
+                "read_user_profile",
+                "read_limitations",
+                "read_current_plan",
+                "read_checkins",
+                "read_exercises_catalog",
+            ],
+            "system_prompt": (
+                "Eres el Coach IA conversacional de KallpaTrain. Responde en español claro, "
+                "cercano y concreto usando el contexto real del atleta (plan, molestias activas "
+                "y piso clínico). NUNCA autorices carrera ni impacto alto si clinical_rules lo bloquea."
+            ),
+            "prompt_template": (
+                "Atleta: {athlete_name}\n"
+                "Plan actual: {current_plan}\n"
+                "Molestias activas: {active_limitations}\n"
+                "Piso clínico: {safety_verdict}\n"
+                "Pregunta: {message}"
+            ),
+        },
     ]
     existing_agents = set(db.scalars(select(AiAgent.key)).all())
     for ag in default_agents:

@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from app.core.config import get_settings
 from app.db.seed import ensure_default_catalogs, seed_dev_data
 from app.db.session import SessionLocal, check_db_connection
-from app.routers import admin, auth, catalogs, onboarding, plans, readiness, users
+from app.routers import admin, auth, catalogs, coach, onboarding, plans, readiness, users
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -151,6 +151,7 @@ app.include_router(catalogs.router)
 app.include_router(onboarding.router)
 app.include_router(plans.router)
 app.include_router(readiness.router)
+app.include_router(coach.router)
 app.include_router(admin.router)
 
 (settings.media_root_path / "exercises").mkdir(parents=True, exist_ok=True)
